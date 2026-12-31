@@ -615,6 +615,8 @@ ScopecheckのCPU時間は同じバイナリの従来設定から55.84%減った�
 
 適用列を最適化したScopecheck `f6afc72` も、lean-meatと同じ15 GiBの実行枠と同じコアで全入力を受理した。CPU 986.40秒、壁時計986.50秒、最大RSS 2,509,580 KiB。lean-meatと同条件の全体比較では約16.2倍、Scopecheckの完走基準版に対しては約4.8%の増加だった。固定844万行では速かったが、全体では一時項キャッシュの再利用が6,497,934,367回から13,710,885,152回に増えた。標準の検査構成への採用は見送った。小規模493件の判定は維持され、追加正例 `grind-ring-5` と `unit-like-eta-fail` も受理した。ログは `profile/whole-external-cpu2/scopecheck-telescope.*`。
 
+`--track-eta-dependencies --stable-eta-contexts` を加えた構成では、比較の失敗が呼び出し元のηの照合に依存するかを追跡し、同じ照合の経路で結果を再利用する。同じ15 GiBの実行枠・CPU 2・固定入力で全118,667,316行を受理した。CPU 870.63秒、壁時計870.74秒、最大RSS 2,505,648 KiB。基準から7.5%短縮し、lean-meatと同条件では約14.3倍。ηの循環による比較の打ち切り回数は126,308,825回から133,814回に減った。小規模493件は既存判定を全件維持し、追加正例 `grind-ring-5` と `unit-like-eta-fail` を受理した。ログは `profile/whole-external-cpu2/scopecheck-eta.*`。
+
 追加の公式正例Reachabilityは、lean4export 3.1.0の環境で生成し公開SHA-256 `31d06d90f2cd6037bb03f98c771304b0530132be514ea1c63b31f3c975fda065` に一致した。Scopecheckは160行目の旧形式の帰納型宣言で保留した。固定Mathlibの完走と、採点対象503件の全件判定は別の進捗。ログは `profile/arena-reachability-cb9adefe/check.log`。[公式Reachabilityテスト](https://arena.lean-lang.org/test/reachability/)
 
 `--legacy-inductives` は3.1.0形式の帰納型・商型について、旧形式の署名、消去条件、リカーサの規則を組み立て直して照合する。公式Reachabilityは338,705行まで通過し、338,706行の `Bench.Arena.path_reachable._proof_1` で作業量上限に達した。最初の旧リカーサから規則を1つ削除した変異は拒否した。ログは `profile/shared-telescope-and-reachability/`。[Lean 4.34.1の帰納型規則](https://github.com/leanprover/lean4/blob/v4.34.1/src/kernel/inductive.cpp) · [同版の商型署名](https://github.com/leanprover/lean4/blob/v4.34.1/src/kernel/quot.cpp)
