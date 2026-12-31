@@ -2,6 +2,7 @@
 /scopecheck-arena
 /scopecheck-layout
 /scopecheck-shared
+/scopecheck-prefix-*
 /scopecheck.exe
 /build/
 /corpus/

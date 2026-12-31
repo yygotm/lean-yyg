@@ -11,6 +11,46 @@ SCOPECHECK_BINARY="$PWD/scopecheck-layout" sh run-arena.sh "$IN"
 
 仮想アドレス空間の制限が厳しい環境では領域を確保できない場合がある。入力・一時領域の上限は項が2²⁸−2²²個、宇宙が2²⁴−2²⁰個。上限を超えると保留する。この制約と全体での命令数改善が未検証であることから、通常のビルドには組み込んでいない。
 
+## 簡約で現れたラムダへの一括代入
+
+ID共有版を土台に、3段階の実験を行った。以下は最後の構成の作成例。オプションを省略すると領域変更版のままになる。
+
+```sh
+python3 experiments/universe-store/build_layout.py --prefix trial \
+  --probes "$PROBES" "$REPORT" --output ./scopecheck-prefix-trial
+SCOPECHECK_BINARY="$PWD/scopecheck-prefix-trial" sh run-arena.sh "$IN"
+```
+
+| `--prefix` | 順に追加する差分 | 処理 |
+|---|---|---|
+| `group` | `group.patch` | 通常の一括βが有効な場合、関数側を簡約して現れたラムダにも引数をまとめて代入する |
+| `both` | `both.patch` | 検査済みの適用列で、定数の宣言型に必要な数のΠが見えていれば、値域だけに宇宙を代入する |
+| `trial` | `trial.patch` | 従来の一括βを無効にして再試行する場合にも、簡約中に現れたラムダの一括処理を許す |
+
+`group` は代入前の本体の位置を保持し、最大32個の引数を順に集める。束縛を1つ消費するごとに `Work::Beta` を1回計上する。接頭辞のキャッシュに書くのは、引数を反映して弱頭正規形を得た時点で、探索中に打ち切りがなかった場合だけ。簡約モードと宣言の世代も照合する。遅延評価中、深さ上限の半分以上、変換キャッシュ無効時には従来の経路を使う。数値演算の頭部を保持するモードでは、検証済みの数値演算を通常の簡約処理に渡す。
+
+`both` は定数の宇宙引数の個数を検査し、Πの列が途中で途切れたら従来の推論に戻る。未検査の引数を検査する経路には適用しない。`trial` では従来の逐次βと探索順・予算消費が変わる。通常のリリース版には3差分とも適用しない。
+
+### 接頭辞の単体テスト
+
+以下はLinuxでリポジトリ直下から実行する。単体テストは内部の簡約を切り分けるため、数値演算と商型の規則が登録済みの状態を作る。実データに対する規則の認証は変更しない。
+
+```sh
+set -eu
+study=$PWD/experiments/universe-store
+work=$(mktemp -d)
+git archive a72684b | tar -x -C "$work"
+cd "$work"
+for name in layout dual shared group both trial; do
+    git apply --no-index "$study/$name.patch"
+done
+g++ -std=c++20 -O1 -fsanitize=undefined -fno-sanitize-recover=all -DSCOPECHECK_GMP \
+    -I. ${CPPFLAGS:-} "$study/prefix_probe.cpp" ${LDLIBS:--lgmpxx -lgmp} -o "$work/prefix-probe"
+"$work/prefix-probe"
+```
+
+UBSan付きで `OK cancelled=10 groups=41`。引数順、33引数、接頭辞の再利用、保留した数値演算、商型、計算予算の枯渇、打ち切り後の同一世代での再検査、依存する値域、異なる宇宙と不正な宇宙引数の個数を検査した。
+
 ## 構造を照合してIDを共有する版
 
 査読で指摘された「保存項と作り直した項のIDが異なると、その後の比較で共有が失われる」という仮説を検証した。`shared.patch` は `layout.patch` と `dual.patch` を適用した上で使う。以下のコマンドは3つの適用とPGOビルドを一時ディレクトリで行う。

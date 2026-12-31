@@ -13,6 +13,9 @@ def main():
     parser.add_argument("--probes", type=Path, nargs=2, required=True, metavar=("DIRECTORY", "REPORT"))
     parser.add_argument("--shared-ids", action="store_true",
                         help="Index immutable nodes and reuse successful universe substitutions")
+    parser.add_argument("--prefix", choices=["group", "both", "trial"],
+                        help="Build on shared IDs. group batches exposed lambdas, both also "
+                             "specializes checked codomains, trial also batches on sequential retries")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if sys.platform != "linux":
@@ -20,6 +23,8 @@ def main():
     study = Path(__file__).resolve().parent
     root = study.parents[1]
     default = "scopecheck-shared" if args.shared_ids else "scopecheck-layout"
+    if args.prefix:
+        default = f"scopecheck-prefix-{args.prefix}"
     output = (args.output or Path(default)).resolve()
     probes = [path.resolve(strict=True) for path in args.probes]
     if output.exists():
@@ -32,8 +37,13 @@ def main():
                      root / "run-arena.sh", root / "bench_fragment.py"]:
             shutil.copyfile(path, work / path.name)
         patches = ["layout.patch"]
-        if args.shared_ids:
+        if args.shared_ids or args.prefix:
             patches.extend(["dual.patch", "shared.patch"])
+        if args.prefix:
+            for name in ("group", "both", "trial"):
+                patches.append(f"{name}.patch")
+                if name == args.prefix:
+                    break
         for patch in patches:
             subprocess.run(["git", "apply", "--no-index", study / patch],
                            cwd=work, check=True)

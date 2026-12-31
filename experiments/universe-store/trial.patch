@@ -1,0 +1,11 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -3073,7 +3073,7 @@
+             if (iterative_whnf_spines && terms[e.a].op == Op::App)
+                 return whnf_application_spine(id, depth, delta, hold, hold_child);
+             Id head;
+-            if (batch_beta && memoize_conversion && !in_deferred_body && depth + 1 < max_depth/2 &&
++            if (memoize_conversion && !in_deferred_body && depth + 1 < max_depth/2 &&
+                 terms[e.a].op == Op::App && !spine_expired) {
+                 BetaPrefix p;
+                 p.eta = eta_cycle_cutoffs;
