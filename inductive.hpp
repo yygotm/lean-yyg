@@ -862,6 +862,15 @@ inline Id Kernel::reduce_beta_group(Id expression, unsigned depth, bool delta) {
     }
     if (profiling) profiling->beta += consumed;
     auto spine_arguments = std::span(arguments_reversed).first(count);
+    if (beta_iota_branch && batch_iota) {
+        Id branch = reduce_beta_iota_branch(body, definition, term.b, spine_arguments.first(consumed), depth, delta);
+        if (branch != missing) {
+            if (definition) delta_event(term);
+            for (Id argument : spine_arguments.subspan(consumed)) branch = apply(branch, argument);
+            ++simultaneous_beta;
+            return branch;
+        }
+    }
     if (definition) {
         delta_event(term);
         if (fused_beta_substitution && terms[body].polymorphic && terms[body].loose != 0) {
@@ -885,6 +894,50 @@ inline Id Kernel::reduce_beta_group(Id expression, unsigned depth, bool delta) {
     }
     ++simultaneous_beta;
     return result;
+}
+
+inline Id Kernel::reduce_beta_iota_branch(Id body, const Decl* definition, Id universe_start,
+                                          std::span<const Id> values, unsigned depth, bool delta) {
+    if (terms[body].op != Op::App) return missing;
+    auto rec = terms[terms[body].c];
+    if (rec.op != Op::Const) return missing;
+    auto found = recursors.find(rec.a);
+    if (found == recursors.end()) return missing;
+    const auto& reduction = found->second;
+    if (reduction.indices != 0 || reduction.constructor_parameters != 0 || reduction.rules.empty()) return missing;
+    if (std::any_of(reduction.rules.begin(), reduction.rules.end(), [](const Rule& rule) { return rule.fields != 0; }))
+        return missing;
+    const auto* recursor = env.find(rec.a);
+    if (!recursor || rec.c != recursor->params.size()) return missing;
+    std::array<Id, 24> args;
+    size_t count = 0;
+    for (Id cursor = body; terms[cursor].op == Op::App; cursor = terms[cursor].a) {
+        if (count == args.size()) return missing;
+        args[count++] = terms[cursor].b;
+    }
+    if (count != reduction.prefix + 1) return missing;
+    auto materialize = [&](Id id) {
+        if (definition) id = instantiate(id, definition->params, universe_start, depth + 1);
+        return open_many(id, values, depth + 1);
+    };
+    auto major = terms[whnf(materialize(args[0]), depth + 1, delta)];
+    if (major.op != Op::Const) return missing;
+    auto rule = std::find_if(reduction.rules.begin(), reduction.rules.end(), [&](const Rule& item) {
+        return item.ctor == major.a;
+    });
+    if (rule == reduction.rules.end()) return missing;
+    auto result = terms[rule->rhs];
+    for (size_t i = 0; i < reduction.prefix; ++i) {
+        if (result.op != Op::Lam) return missing;
+        result = terms[result.b];
+    }
+    // A validated nullary-constructor rule whose body is a binder simply
+    // returns that recursor argument. Its other arguments stay unopened.
+    if (result.op != Op::Bound || result.a >= reduction.prefix) return missing;
+    step(depth, Work::Iota);
+    if (profiling) ++profiling->iota;
+    ++simultaneous_iota;
+    return materialize(args[result.a + 1]);
 }
 
 inline Id Kernel::reduce_beta_closure(Id body, std::span<const Id> applied, std::span<const Id> trailing,

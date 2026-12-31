@@ -913,7 +913,7 @@ int main(int argc, char* argv[]) {
             export_file.kernel.wide_cache_bits = bits;
         }
         else if (arg.starts_with("--work-budget=") || arg.starts_with("--diagnose-work=") ||
-                 arg.starts_with("--proof-retry-work=")) {
+                 arg.starts_with("--proof-retry-work=") || arg.starts_with("--scoped-retry-work=")) {
             auto value = arg.substr(arg.find('=') + 1);
             unsigned budget = 0;
             auto parsed = std::from_chars(value.data(), value.data() + value.size(), budget);
@@ -923,6 +923,10 @@ int main(int argc, char* argv[]) {
             }
             if (arg.starts_with("--diagnose-work=")) export_file.diagnose_work = budget;
             else if (arg.starts_with("--proof-retry-work=")) export_file.kernel.proof_retry_budget = budget;
+            else if (arg.starts_with("--scoped-retry-work=")) {
+                export_file.kernel.scoped_retry_budget = budget;
+                export_file.kernel.retry_scoped_whnf = true;
+            }
             else export_file.kernel.work_budget = budget;
         }
         else if (arg == "--no-spine-first") export_file.kernel.spine_first = false;
@@ -930,6 +934,7 @@ int main(int argc, char* argv[]) {
         else if (arg == "--sequential-iota") export_file.kernel.batch_iota = false;
         else if (arg == "--sequential-beta") export_file.kernel.batch_beta = false;
         else if (arg == "--beta-closures") export_file.kernel.beta_closures = true;
+        else if (arg == "--beta-iota-branch") export_file.kernel.beta_iota_branch = true;
         else if (arg == "--fused-beta-substitution") export_file.kernel.fused_beta_substitution = true;
         else if (arg == "--no-beta-retry") export_file.kernel.retry_beta = false;
         else if (arg == "--batch-open-cache") export_file.kernel.memoize_batch_open = true;
@@ -978,7 +983,8 @@ int main(int argc, char* argv[]) {
                          "[--no-wide-retry] [--recursive-proof-types] [--eta-proof-fields] [--recheck-eta-field-types] "
                          "[--prefer-proof-conversion] "
                          "[--no-eta-proof-field-retry] [--no-recursive-proof-retry] "
-                         "[--sequential-iota] [--sequential-beta] [--beta-closures] [--fused-beta-substitution] [--no-beta-retry] "
+                         "[--sequential-iota] [--sequential-beta] [--beta-closures] [--beta-iota-branch] "
+                         "[--fused-beta-substitution] [--no-beta-retry] "
                          "[--batch-open-cache] [--trim-batch-open] [--no-intern-temporary] "
                          "[--early-proof-comparison] [--early-typed-proofs] [--erase-annotations] "
                          "[--no-share-universes] [--line-reader] [--diagnose-line=N] "
@@ -994,7 +1000,8 @@ int main(int argc, char* argv[]) {
                          "[--diagnose-long-nat-chains] [--diagnose-lazy-nat-successor] [--diagnose-deferred-whnf] "
                          "[--diagnose-scoped-whnf] [--diagnose-extended-lazy-delta] [--diagnose-ranked-lazy-delta] "
                          "[--diagnose-binary-inputs] [--diagnose-held-arithmetic] [--diagnose-held-iterations] "
-                         "[--work-budget=N] [--diagnose-work=N] [--proof-retry-work=N] export.ndjson\n";
+                         "[--work-budget=N] [--diagnose-work=N] [--proof-retry-work=N] "
+                         "[--scoped-retry-work=N] export.ndjson\n";
             return 3;
         }
     }

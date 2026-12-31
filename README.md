@@ -37,6 +37,19 @@ python3 bench_fragment.py ./scopecheck --shared
 make -B -j1 CPPFLAGS=-DSCOPECHECK_GMP LDLIBS='-lgmpxx -lgmp'
 ```
 
+固定Mathlibの進行中の検査には以下のオプションを使う。入力はMathlib `59eeb892afd065d2c2235b764388c2ea2f47e00b` をLean `v4.38.0-rc1` とlean4export `3.2.0` で輸出したファイルで、SHA-256は `69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290`。[公式Mathlibの入力定義](https://github.com/leanprover/lean-kernel-arena/blob/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/tests/mathlib.yaml)
+
+```sh
+./scopecheck --stats --progress-every=1000000 \
+  --wide-caches --wide-cache-bits=20 --cache-failed-equalities --work-budget=8000000 \
+  --gmp-nat --native-nat-division --retry-binary-inputs --retry-held-arithmetic \
+  --retry-iterative-typing --proof-retry-work=16000000 --checked-conversion-inference \
+  --project-before-beta --cache-eta-context-failures --early-proof-comparison \
+  --bounded-spine-search --share-comparison-binders --bidirectional-binders \
+  --proof-aware-k --retry-extended-lazy-delta --guard-level-cases \
+  --prefer-proof-conversion --close-cache --scoped-retry-work=24000000 path/to/mathlib.ndjson
+```
+
 ## 2026-12-31 11:20 までの検証
 
 Arena の集計は無効入力の誤受理、有効入力の誤拒否、Mathlib の検査命令数の順に比較する。表の時間は、命令数を60億命令/秒で換算した値。
@@ -555,6 +568,14 @@ ScopecheckのCPU時間は同じバイナリの従来設定から55.84%減った�
 遅延WHNFの結果の局所変数範囲を確認する保護を加えて独立54件を実行し、正例の受理と、深い変異を含む反例の拒否または保留を照合した。全体再検査に使った保護追加前のバイナリでも公式小規模493件の判定を全件維持した。ログは `profile/scoped-guarded-probes.tsv`、`profile/corpus-scoped-mathlib-filewise.json`、`profile/stage-mathlib-scoped.log`。
 
 公式SHAに一致するInitとStdは、それぞれ4,571,371行目と9,834,674行目の同じ有限判定で保留した。停止宣言は `String.fromUTF8Lossy_surrogate_append` の内部証明。依存閉包136,303行は固定Leanが受理した。診断用の64M workでは両β方式が受理し、弱頭簡約の途中結果を再利用すると一括βの代入workが25,109,029から17,358,121に減った。通常検査の予算は既存設定のまま。ログは `profile/arena-core-cb9adefe/`。
+
+試作の `--beta-iota-branch` は、検査済みのnullaryコンストラクタのリカーサ規則が引数一つをそのまま返す場合に、選んだ引数だけを代入する。独立54件で基準との判定差は0件。固定Mathlib先頭2,325,731行の各3回のCPU中央値は従来4.64秒、試作4.63秒。Initの有限判定では `--whnf-path-cache` と併用した診断で、一括βの総workが50,417,294から29,974,432に減った。通常検査の構成から分けた試作。ログは `profile/beta-iota-branch-probes.tsv`、`profile/bench-beta-iota-branch-prefix-2325731.tsv`、`profile/replay-init-surrogate-iota-branch-path.log`。
+
+遅延簡約の再試行を使った全体検査はE₆の係数証明を越え、89,242,809行を検査した。89,242,810行の `_private.Init.Data.String.Lemmas.Lossy.0.String.fromUTF8Lossy_surrogate_append._proof_1_10` で深さ上限に到達した。CPU 752.62秒、壁時計752.71秒、最大RSS 2,505,936 KiB。固定InitとStdでも同じ宣言が最初の停止点だった。ログは `profile/stage-mathlib-scoped.log`。
+
+このUTF-8の有限判定を含む136,303行の依存閉包のSHA-256は `64b8b3c28aea342e62829b470da146bcba96fca59348eba03849bdccebfe9103`。逐次β・スコープ付きWHNF・簡約経路のキャッシュを併用した再プレイは22,869,407 workで完了した。`--scoped-retry-work=24000000` は、深さまたは作業量で既存の検査経路が保留したときに限り、この組み合わせを試す。通常の8,000,000 work、証明再試行の16,000,000 work、深さ512は維持した。依存閉包を固定LeanとScopecheckが受理し、ScopecheckはCPU 15.90秒、壁時計15.91秒、最大RSS 413,624 KiBだった。証明本体を保って結論だけを否定した反例を固定Leanは拒否し、Scopecheckは保留した。反例のSHA-256は `0d9e7c46e4bd9cc5a1eeb3ced25bdefec028740b33ae3b7164aaac3bbb2418bf`。
+
+同じバイナリで固定Initの全入力を受理した。InitのSHA-256は `08ba5bcf28eed731b5861392c6e13b1a35f1ffef94d1f1872230b3f895636883`。CPU 133.89秒、壁時計133.91秒、最大RSS 437,432 KiB。小規模493件は正例234件受理・24件保留、反例154件拒否・81件保留。20秒で打ち切った正例2件は同一構成で個別に再実行し、全件を照合した。`magma-list-pair-n7` と `magma-string-pair-n9` が保留から受理に変わり、誤判定と既存判定の退行は0件だった。固定Mathlib全体も同構成で再検査を開始した。バイナリSHA-256は `57a1ff7b2a7e0aa2769d845c8c94c81f2fb17ce5d969ed12d1cf58fc4e9c6233`。ログは `profile/arena-core-cb9adefe/init.finite-retry.log`、`profile/corpus-finite-retry-verified.json`、`profile/stage-mathlib-finite-retry-corrected.log`。
 
 ### 同一ArenaデプロイでのMathlib全体
 

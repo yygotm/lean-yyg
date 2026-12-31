@@ -216,6 +216,7 @@ public:
     bool defer_closed_whnf = false;
     bool defer_scoped_whnf = false;
     bool retry_scoped_whnf = false;
+    unsigned scoped_retry_budget = 0;
     bool native_naturals = true;
     bool native_big_arithmetic = false;
     bool native_binary_arithmetic = false;
@@ -250,6 +251,7 @@ public:
     bool batch_beta = true;
     bool retry_beta = true;
     bool beta_closures = false;
+    bool beta_iota_branch = false;
     bool fused_beta_substitution = false;
     bool memoize_batch_open = false;
     bool trim_batch_open = false;
@@ -358,7 +360,8 @@ private:
                 accepted = check_with_proof_budget(declaration);
             if (!accepted && retry_typing)
                 accepted = check_with_restricted_reduction(declaration, false, false, true, true);
-            if (!accepted && depth_limit && retry_scoped_whnf && !defer_scoped_whnf)
+            if (!accepted && retry_scoped_whnf && !defer_scoped_whnf &&
+                (depth_limit || (scoped_retry_budget && reason == "kernel work limit")))
                 accepted = check_with_scoped_whnf_retry(declaration);
             if (!accepted) throw;
         }
@@ -366,16 +369,23 @@ private:
     bool check_with_scoped_whnf_retry(const Decl& declaration) {
         struct RestoreScopedRetry {
             Kernel& kernel;
-            bool batch, binary;
+            bool batch, binary, whnf_path;
+            unsigned budget;
             ~RestoreScopedRetry() {
                 kernel.defer_scoped_whnf = false;
                 kernel.batch_beta = batch;
                 kernel.broad_binary_inputs = binary;
+                kernel.memoize_whnf_path = whnf_path;
+                kernel.work_budget = budget;
             }
-        } restore{*this, batch_beta, broad_binary_inputs};
+        } restore{*this, batch_beta, broad_binary_inputs, memoize_whnf_path, work_budget};
         defer_scoped_whnf = true;
         batch_beta = false;
         broad_binary_inputs = native_binary_arithmetic;
+        if (scoped_retry_budget) {
+            work_budget = scoped_retry_budget;
+            memoize_whnf_path = true;
+        }
         try {
             check_body(declaration);
             return true;
@@ -1195,6 +1205,8 @@ private:
     Id open_batch_term(Id id, std::span<const Id> values, Id cutoff, unsigned depth);
     Id open_batch_uncached(Id id, std::span<const Id> values, Id cutoff, unsigned depth);
     Id reduce_beta_group(Id expression, unsigned depth, bool delta);
+    Id reduce_beta_iota_branch(Id body, const Decl* definition, Id universe_start, std::span<const Id> values,
+                               unsigned depth, bool delta);
     Id reduce_beta_closure(Id body, std::span<const Id> applied, std::span<const Id> trailing, unsigned depth);
     void begin_batch_open();
     Id specialize_and_open(Id id, const std::vector<Id>& params, Id universe_start, std::span<const Id> values,
