@@ -501,6 +501,28 @@ Callgrind 3.26.0の利用者領域での実行を確認した。固定Mathlib先
 
 深さ上限に達した比較から簡約へ戻る方式を、従来の試行を終えても深さで保留する宣言の追加試行に限った。個別再検査は `unit-like-eta-fail` と `proj-app-lazy-delta` が受理、結果を変えた変異と既存の `magma-list-pair-n7`、`magma-string-pair-n9` が保留で完了した。採点外の `--diagnose-on-decline` を付けると、最初に保留した通常の宣言を、同じチェック済み依存環境と同じ入力上で再プレイする。環境には検査済みの宣言だけが含まれ、終了値2は保留を表す。ログは `profile/controlled-depth-targets.tsv` と `profile/diagnose-on-decline-gate-bad.log`。
 
+### 19:36 の同一実行内の区間計測
+
+`--phase-checkpoint=N` を複数指定すると、各行までの累積CPU、処理別work、試行回数を出力する。固定Mathlib先頭8,441,206行の実行中に、同じファイルの先頭2,325,731行のSHAを確認し、両境界の値を採った。全体検査を実行するCPU 2と別の物理コアを使い、CPU 8とSMT兄弟のCPU 24が計測開始前に空いていることを確認した。両構成とも受理した。
+
+| 測定区間・項目 | 従来 | 証明比較を先に試す版 |
+|---|---:|---:|
+| 1〜2,325,731行のCPU秒 | 8.788 | 6.575 |
+| 2,325,732〜8,441,206行のCPU秒 | 52.771 | 22.823 |
+| 後半区間の読込・項構築CPU秒 | 0.873 | 0.866 |
+| 後半区間の型変換CPU秒 | 39.994 | 12.647 |
+| 後半区間のその他のカーネルCPU秒 | 11.904 | 9.310 |
+| 後半区間の束縛を開く処理と一括置換のwork | 576,420,087 | 225,658,111 |
+| 後半区間の型推論work | 23,708,818 | 18,417,771 |
+| 後半区間の途中で失敗した本体検査 | 4,881回 | 80回 |
+| 後半区間の途中で失敗した本体検査のCPU秒 | 26.130 | 1.666 |
+
+後半区間では型変換と失敗した宣言の再試行の減少が大きかった。失敗した本体検査のCPUは処理別CPUと重なっている。ログは `profile/phase-checkpoints-cpu8-base.log` と `profile/phase-checkpoints-cpu8-preferred.log`。
+
+証明比較を先にする版と深さの再試行を限定した構成で、公式小規模493件は正例232件受理・26件保留、反例154件拒否・81件保留。誤判定、退行、時間切れは0件だった。ログは `profile/corpus-bounded-preferred-filewise.json`。
+
+2026/12/31 19:38に、固定Mathlib全体を検査している `scopecheck-proof-eta-tracked` が `glueDataObjMap_ι` を越え、74,000,000行・458,095宣言を受理した。この全体実行は証明比較の優先試行を追加する前の構成。ログは `profile/stage-mathlib-proof-eta-tracked.log`。
+
 ### 同一ArenaデプロイでのMathlib全体
 
 公式結果を2026/12/31 17:43 JST公開の revision `cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8` から取得した。命令数のGは10億、Tは1兆。Arenaの順位表は60億命令あたり1仮想秒で表示する。Scopecheck接頭辞のローカル計測値との倍率は算出していない。[公式順位表と計測方式](https://arena.lean-lang.org/)

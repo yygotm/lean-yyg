@@ -470,8 +470,7 @@ private:
             }
             return result;
         };
-        constexpr std::array work{"other", "whnf", "beta", "open", "close", "lift", "batch_substitute",
-                                  "iota", "infer", "defeq", "universe", "universe_compare"};
+        constexpr auto& work = Kernel::work_names;
         constexpr std::array cache{"open", "specialization", "whnf", "defeq", "infer", "batch_open", "temporary"};
         std::cout << "diagnostic_only line=" << lines << " declaration=" << std::quoted(display(name)) << '\n';
         if (diagnose_conversion_matrix) {
@@ -762,6 +761,7 @@ private:
 int main(int argc, char* argv[]) {
     bool load_only = false, stats = false, line_reader = false, wide_caches = false;
     size_t progress_every = 0;
+    std::vector<size_t> phase_checkpoints;
     const char* path = nullptr;
     arena::Export export_file;
     for (int i = 1; i < argc; ++i) {
@@ -770,6 +770,20 @@ int main(int argc, char* argv[]) {
         else if (arg == "--stats") stats = true;
         else if (arg == "--phase-times") export_file.measure_phases = export_file.kernel.measure_conversion_time = true;
         else if (arg == "--check-attempts") export_file.kernel.measure_check_attempts = true;
+        else if (arg.starts_with("--phase-checkpoint=")) {
+            auto value = arg.substr(std::string_view("--phase-checkpoint=").size());
+            size_t line = 0;
+            auto parsed = std::from_chars(value.data(), value.data() + value.size(), line);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || line == 0) {
+                std::cerr << "expected a positive phase checkpoint line number\n";
+                return 3;
+            }
+            phase_checkpoints.push_back(line);
+            export_file.measure_phases = true;
+            export_file.kernel.measure_conversion_time = true;
+            export_file.kernel.measure_check_attempts = true;
+            export_file.kernel.measure_steps = true;
+        }
         else if (arg == "--generic-json") export_file.fast_json = false;
         else if (arg == "--full-walk") export_file.kernel.prune_substitution = false;
         else if (arg == "--uncached") export_file.kernel.memoize_inference = false;
@@ -935,7 +949,7 @@ int main(int argc, char* argv[]) {
         else if (!path && !arg.starts_with("--")) path = argv[i];
         else {
             std::cerr << "usage: scopecheck [--load-only] [--stats] [--progress-every=N] [--phase-times] "
-                         "[--check-attempts] [--generic-json] [--full-walk] "
+                         "[--check-attempts] [--phase-checkpoint=N] [--generic-json] [--full-walk] "
                          "[--uncached] [--remember-closed-input-types] [--no-open-cache] [--no-universe-cache] "
                          "[--no-conversion-cache] [--whnf-path-cache] "
                          "[--no-native-nat] [--native-big-nat] [--gmp-nat] [--native-nat-division] "
@@ -988,6 +1002,22 @@ int main(int argc, char* argv[]) {
     try {
         if (wide_caches) export_file.kernel.enable_wide_caches();
         auto cpu_start = export_file.measure_phases ? std::clock() : std::clock_t{};
+        auto print_phases = [&] {
+            auto cpu_end = std::clock();
+            if (cpu_start == std::clock_t(-1) || cpu_end == std::clock_t(-1)) {
+                std::cerr << "CPU phase timing is unavailable\n";
+                return;
+            }
+            double total = static_cast<double>(cpu_end - cpu_start) / CLOCKS_PER_SEC;
+            double kernel = static_cast<double>(export_file.kernel_cpu_ticks) / CLOCKS_PER_SEC;
+            double conversion = static_cast<double>(export_file.kernel.conversion_cpu_ticks) / CLOCKS_PER_SEC;
+            std::cerr << "cpu_seconds input_and_terms=" << total - kernel
+                      << " conversion=" << conversion << " other_kernel=" << kernel - conversion
+                      << " total=" << total << '\n';
+        };
+        std::sort(phase_checkpoints.begin(), phase_checkpoints.end());
+        phase_checkpoints.erase(std::unique(phase_checkpoints.begin(), phase_checkpoints.end()), phase_checkpoints.end());
+        auto phase_checkpoint = phase_checkpoints.begin();
         size_t next_progress = progress_every;
         arena::read_records(input, [&](std::string_view line) {
             if (line.size() > arena::max_line) throw arena::Decline("line length limit");
@@ -997,21 +1027,23 @@ int main(int argc, char* argv[]) {
                           << " declarations=" << export_file.declarations << '\n';
                 next_progress += progress_every;
             }
+            if (phase_checkpoint != phase_checkpoints.end() && export_file.lines == *phase_checkpoint) {
+                std::cerr << "phase_checkpoint lines=" << export_file.lines
+                          << " declarations=" << export_file.declarations << '\n';
+                print_phases();
+                std::cerr << "checkpoint_work";
+                for (size_t j = 0; j < arena::Kernel::work_names.size(); ++j)
+                    std::cerr << ' ' << arena::Kernel::work_names[j] << '=' << export_file.kernel.measured_steps[j];
+                std::cerr << " reused_temporary=" << export_file.kernel.reused_temporary
+                          << " sequential_retries=" << export_file.kernel.sequential_retries << '\n';
+                export_file.kernel.print_check_attempts(std::cerr);
+                ++phase_checkpoint;
+            }
         }, line_reader);
         if (!input.eof() || input.bad()) { std::cerr << "read error\n"; return 3; }
         if (export_file.diagnose_line) { std::cerr << "diagnostic line was not a supported declaration\n"; return 2; }
         export_file.finish();
-        if (export_file.measure_phases) {
-            auto cpu_end = std::clock();
-            if (cpu_start != std::clock_t(-1) && cpu_end != std::clock_t(-1)) {
-                double total = static_cast<double>(cpu_end - cpu_start) / CLOCKS_PER_SEC;
-                double kernel = static_cast<double>(export_file.kernel_cpu_ticks) / CLOCKS_PER_SEC;
-                double conversion = static_cast<double>(export_file.kernel.conversion_cpu_ticks) / CLOCKS_PER_SEC;
-                std::cerr << "cpu_seconds input_and_terms=" << total - kernel
-                          << " conversion=" << conversion << " other_kernel=" << kernel - conversion
-                          << " total=" << total << '\n';
-            } else std::cerr << "CPU phase timing is unavailable\n";
-        }
+        if (export_file.measure_phases) print_phases();
         if (stats || load_only) {
             auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             std::cerr << "lines=" << export_file.lines << " declarations=" << export_file.declarations

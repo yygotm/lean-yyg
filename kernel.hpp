@@ -91,6 +91,8 @@ class Kernel {
 public:
     enum class Work : size_t { Other, Whnf, Beta, Open, Close, Lift, BatchSubstitute, Iota, Infer, Defeq,
                                Universe, UniverseCompare, Count };
+    static constexpr std::array work_names{"other", "whnf", "beta", "open", "close", "lift", "batch_substitute",
+                                          "iota", "infer", "defeq", "universe", "universe_compare"};
     enum class Cache : size_t { Open, Specialization, Whnf, Defeq, Infer, BatchOpen, Temporary, Count };
     struct Profile {
         struct Lookups { uint64_t hit = 0, cold = 0, collision = 0; };
@@ -189,6 +191,8 @@ public:
     bool keep_recent_temporary = false;
     bool measure_conversion_time = false;
     bool measure_check_attempts = false;
+    bool measure_steps = false;
+    std::array<uint64_t, static_cast<size_t>(Work::Count)> measured_steps{};
     bool trace_eq_comparisons = false;
     bool compare_spine_levels = true;
     std::clock_t conversion_cpu_ticks = 0;
@@ -1284,6 +1288,7 @@ private:
         if (fuel == 0) throw Decline("kernel work limit");
         if (bounded_spine_search && spine_fuel_floor && fuel <= spine_fuel_floor) throw SpineSearchLimit{};
         if (profiling) ++profiling->work[static_cast<size_t>(work)];
+        if (measure_steps) ++measured_steps[static_cast<size_t>(work)];
         --fuel;
     }
     Id level(LevelKind kind, Id a, Id b = 0) {
