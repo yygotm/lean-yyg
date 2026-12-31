@@ -15,7 +15,7 @@ set -- "$checker" --legacy-inductives \
     --project-before-beta --cache-eta-context-failures --early-proof-comparison \
     --bounded-spine-search --share-comparison-binders --bidirectional-binders \
     --proof-aware-k --retry-extended-lazy-delta --guard-level-cases \
-    --prefer-proof-conversion --close-cache --scoped-retry-work=24000000 \
+    --prefer-proof-conversion --prioritize-retries --close-cache --scoped-retry-work=24000000 \
     --track-eta-dependencies --stable-eta-contexts --retry-scoped-input-typing \
     --reject-disjoint-constructors --retry-eta-expansion --retry-suspended-spines
 

@@ -3,7 +3,7 @@
 Lean 4 の NDJSON エクスポートを検査する、独立した C++20 チェッカーの試作。公開の Lean 仕様と Arena の入出力契約を参照して実装した。
 [Lean エクスポート形式](https://lean-lang.org/doc/reference/latest/External-Kernels/) · [Arena 提出仕様](https://github.com/leanprover/lean-kernel-arena#contributing-checkers)
 
-2026/12/31 21:02 JSTに固定Mathlibの全118,667,316行・820,355宣言をScopecheckで受理した。最速の全体実測は同日21:38 JSTのCPU 870.63秒、壁時計870.74秒、最大RSS 2,505,648 KiB。固定入力、Linuxホスト、単一コア、15 GiBの実行枠を揃えたlean-meatのCPU時間は60.79秒で、Scopecheckは14.32倍。公式Arena方式での命令数と順位は未計測。
+2027/1/1 01:21 JSTに固定Mathlibの全118,667,316行・820,355宣言をScopecheckで受理した。再試行の順序を変えたPGO版でCPU 632.84秒、壁時計632.92秒、最大RSS 2,506,832 KiB。同じ入力、Linuxホスト、単一コア、15 GiBの実行枠で旧PGO版はCPU 948.25秒、lean-meatは69.98秒。旧PGO版から33.3%短縮し、lean-meatとのCPU時間の比は9.04倍。公式Arena方式での命令数と順位は未計測。
 
 ## 実装
 
@@ -53,8 +53,10 @@ Arena向けの起動方法は `sh run-arena.sh "$IN"`。通常の検査が保留
   --project-before-beta --cache-eta-context-failures --early-proof-comparison \
   --bounded-spine-search --share-comparison-binders --bidirectional-binders \
   --proof-aware-k --retry-extended-lazy-delta --guard-level-cases \
-  --prefer-proof-conversion --close-cache --scoped-retry-work=24000000 \
-  --track-eta-dependencies --stable-eta-contexts path/to/mathlib.ndjson
+  --prefer-proof-conversion --prioritize-retries --close-cache --scoped-retry-work=24000000 \
+  --track-eta-dependencies --stable-eta-contexts --retry-scoped-input-typing \
+  --reject-disjoint-constructors --retry-eta-expansion --retry-suspended-spines \
+  path/to/mathlib.ndjson
 ```
 
 ## 2026-12-31 11:20 までの検証
@@ -747,6 +749,48 @@ Navier–Stokes/Eulerの入力は `f9e8bc5b38b6e212696e8a30e3e91517af887bbd` と
 試作 `2cd89a8` の同一バイナリで、固定した12件の依存閉包に対して試行順を比較した。Linux CPU 6、15 GiB枠、各1回、全件受理。CPU合計は216.85秒から133.57秒（38.4%減）、壁時計合計は216.92秒から133.65秒、最大RSSは413,720 KiBから413,560 KiB。失敗試行は586回から321回、失敗試行のCPU合計は178.71秒から95.11秒に減った。受理試行のCPU合計は36.18秒から36.47秒。各依存閉包は重複する宣言を含むので、合計はMathlib全体の時間を表さない。ログは `profile/retry-order-v1/`。
 
 12件中5件は遅くなった。うち4件は整数の範囲に関する宣言で、大きい予算を先に試した後で、算術式の展開を抑える照合が短時間で成功した。改良版ではこの照合を既存の予算と25万workの小さい方で先に試す。
+
+試作 `2cd89a8` は固定Mathlib全体も受理した。Linux CPU 8、15 GiB、診断ありの元の計測と試作で、CPU 983.62秒から783.12秒（20.4%減）、壁時計983.70秒から783.23秒、最大RSS 2,512,744 KiBから2,533,000 KiB。失敗試行は15,844回から4,537回、失敗CPUは416.82秒から231.25秒（44.5%減）、成功CPUは545.60秒から530.91秒。両計測は異なる時点のビルドで各1回。小規模493件は元の起動経路とファイル単位で全件同じ判定だった。
+
+試作で最初に停止した612件の内訳を以下に示す。行ごとに最終的に受理した構成を集計した。初回の型変換未決は0件。深さ上限での「その他」には、逐次βで証明型も照合した1件を含む。
+
+| 初回の停止理由 | 件数 | 主な受理経路 |
+|---|---:|---|
+| 深さ上限 | 439 | 数値の読み取り136、算術と反復処理124、証明型と適用列の遅延照合71、算術式の展開抑制62、局所環境付き型検査と証明型29、その他17 |
+| 作業量上限 | 173 | 逐次βと証明型106、適用列の遅延照合32、16Mの証明再試行25、算術式の展開抑制6、遅延WHNF 4 |
+
+7,000万〜8,000万行の区間はCPU 191.32秒から103.87秒に短縮したが、8,000万〜9,000万行では124.01秒から157.04秒に増えた。値はそれぞれの通し計測で出力した累積時間の差分。試行の集計は `profile/heavy-declaration-windows/mathlib.log` と `profile/retry-order-v1/mathlib-fast.log` で確認できる。
+
+### 小予算の算術照合を加えたPGO版
+
+改良版 `133ebc1` のバイナリSHA-256は `af8a04ad489568dc865ff1426f4451a052876a1b5ac3f2bc3c61e602e1414298`。旧版と同じ独立51入力でGCCのPGOをやり直し、学習時と最適化後に各入力の判定が一致することを確認した。公式Arena入力は学習に使用していない。独立51件は受理26件・拒否7件・保留18件。
+
+同じ固定Mathlib、Linux CPU 10、15 GiB、スワップなし、アイドル優先度で各1回。両版とも全体を受理し、1,000万行ごとの11地点で検査した宣言数が一致した。入力読み取りと失敗した検査を含む。ビルドと計測時点が異なるため、差にはコンパイラの最適化結果や同時負荷の影響も含まれる。CPU秒はユーザー時間とシステム時間の合計。
+
+| 構成 | CPU秒 | 壁時計秒 | 最大RSS (KiB) |
+|---|---:|---:|---:|
+| 旧PGO版 | 948.25 | 948.37 | 2,506,120 |
+| 改良PGO版 | 632.84 | 632.92 | 2,506,832 |
+| lean-meat（公開バイナリ比較用ビルド） | 69.98 | 70.08 | 14,192,928 |
+
+| 区間（百万行） | 旧PGO版 CPU秒 | 改良PGO版 CPU秒 |
+|---|---:|---:|
+| 20–30 | 105.63 | 46.98 |
+| 40–50 | 99.25 | 51.58 |
+| 70–80 | 172.70 | 101.90 |
+| 80–90 | 126.33 | 63.44 |
+
+改良版の全体計測でcgroupのメモリ最大値は2,569,826,304バイト、上限到達・OOMは0件。ログは `profile/independent-profile-compiler/` と `profile/retry-order-v2/`。比較用のlean-meatは公開手順でビルドした実行ファイルを使用した。
+
+同じ改良版で公式SHA-256を照合したCedar全146,058宣言（CPU 58.55秒）とCSLib全476,170宣言（CPU 144.17秒）を受理した。こちらはCPU 6で試行の集計を有効にして計測した。元のMathlibで受理0件だった44構成のうち、Cedarで3構成、CSLibでそのうち1構成が受理に使われた。異なる入力での受理件数を確認せずに経路を削除するのは避ける。
+
+改良PGO版で `run-arena.sh` に試行集計だけを追加し、公式小規模493件を再検査した。正例244件受理・14件保留、反例156件拒否・79件保留。誤判定、エラー、時間切れは0件。全ファイルの終了値が従来の起動設定と一致したので、`--prioritize-retries` を起動設定に加えた。小規模パックには公式採点対象の正例10件が含まれない。
+
+初版で遅くなった5件をCPU 10の同じ改良PGOバイナリで再検査し、`--prioritize-retries` の有無を各1回比較した。整数関連の4件はCPU 11.98〜12.79秒から0.53〜0.60秒に短縮した。`Nat.trailingZeros_lowWord_eq_mod` の依存閉包では5.14秒から5.46秒に増えた。全試行で受理した。
+
+一括代入の共有もCPU 6で検証した。`AlgebraicGeometry.ΓSpec.adjunction._proof_3` の診断では、初回構成の一括βが800万workに達し、うち6,997,085が一括代入だった。`--batch-open-after=64` を加えた再プレイは一括代入58,743で受理した。一方、`AlgebraicGeometry.StructureSheaf.commRingCatStalkEquivModuleStalk._proof_1` の一括βは共有しても上限に達し、逐次βは共有の有無にかかわらず受理した。
+
+7,000万〜8,000万行の代表3位の依存閉包（24,566宣言）は、代入共有を有効にすると再試行を要した宣言が7件から2件、CPUが15.78秒から11.98秒に減った。同区間の代表1位（17,629宣言）は5件から3件に減ったが、CPUが10.14秒から14.15秒に増え、最大RSSも248,528 KiBから409,172 KiBに増えた。両構成とも受理し、代入共有の常時有効化は見送った。
 
 ### コンパイラのプロファイル誘導最適化
 
