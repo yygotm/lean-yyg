@@ -36,12 +36,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--probes", type=Path, nargs=2, metavar=("DIRECTORY", "REPORT"),
                         help="Use the independent fixtures and JSON report from verify_kernel_probes.py")
-    parser.add_argument("--output", type=Path, default=Path("scopecheck"))
+    parser.add_argument("--arena", action="store_true", help="Specialize immutable settings for run-arena.sh")
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if sys.platform != "linux":
         parser.error("Run the build on Linux.")
     root = Path(__file__).resolve().parent
-    output = args.output.absolute()
+    output = (args.output or Path("scopecheck-arena" if args.arena else "scopecheck")).absolute()
     if output.exists() and (not output.is_file() or not os.access(output, os.X_OK)):
         parser.error("Existing output must be an executable.")
 
@@ -58,7 +59,8 @@ def main():
         inputs = list(training_inputs(work, args.probes))
 
         def build(*options):
-            subprocess.run([*compiler, *flags("CPPFLAGS"), *flags("CXXFLAGS", "-O3 -DNDEBUG"),
+            arena_flags = ["-DSCOPECHECK_ARENA"] if args.arena else []
+            subprocess.run([*compiler, *flags("CPPFLAGS"), *arena_flags, *flags("CXXFLAGS", "-O3 -DNDEBUG"),
                             "-std=c++20", "-DSCOPECHECK_GMP", *options, str(root / "main.cpp"),
                             *flags("LDFLAGS"), *flags("LDLIBS", "-lgmpxx -lgmp"), "-o", str(binary)],
                            check=True)

@@ -171,6 +171,29 @@ struct AuxiliaryRecursor {
     Id indices, minors, motives;
 };
 
+// Fix only flags that stay unchanged throughout declaration retries.
+// Validate each write, even if a later option would undo the change.
+struct FixedOptionConflict : std::exception {
+    const char* what() const noexcept override { return "option unavailable in the fixed Arena build"; }
+};
+#ifdef SCOPECHECK_ARENA
+#ifndef SCOPECHECK_GMP
+#error "The Arena configuration requires GMP"
+#endif
+template<bool Value> struct FixedOption {
+    constexpr operator bool() const noexcept { return Value; }
+    FixedOption& operator=(bool requested) {
+        if (requested != Value) throw FixedOptionConflict{};
+        return *this;
+    }
+    FixedOption& operator|=(bool requested) { return *this = Value || requested; }
+    FixedOption& operator&=(bool requested) { return *this = Value && requested; }
+};
+#define SCOPE_OPTION(name, initial, fixed) FixedOption<fixed> name
+#else
+#define SCOPE_OPTION(name, initial, fixed) bool name = initial
+#endif
+
 class Kernel {
 public:
     enum class Work : size_t { Other, Whnf, Beta, Open, Close, Lift, BatchSubstitute, Iota, Infer, Defeq,
@@ -266,7 +289,8 @@ public:
     uint64_t fused_projections = 0;
     uint64_t suspended_spine_successes = 0;
     uint64_t spine_search_cutoffs = 0;
-    bool soft_spine_limit = false, measure_search = false;
+    bool soft_spine_limit = false;
+    SCOPE_OPTION(measure_search, false, false);
     bool stop_expired_whnf = false;
     unsigned spine_grace = 4096;
     uint64_t stopped_whnf = 0;
@@ -275,132 +299,133 @@ public:
     Profile::Lookups infer_events{}, specialize_events{};
     uint64_t let_open_work = 0, beta_open_work = 0;
     uint64_t proof_aware_k_reductions = 0;
-    bool measure_k_major = false;
+    SCOPE_OPTION(measure_k_major, false, false);
     struct KMajorStats {
         uint64_t calls = 0, whnf_work = 0, resolved = 0, resolved_work = 0;
         unsigned nesting = 0;
     } k_major;
-    bool retry_iterative_declaration = false;
+    SCOPE_OPTION(retry_iterative_declaration, false, true);
     uint64_t iterative_declaration_retries = 0;
     uint64_t telescope_fallbacks = 0;
     uint64_t deferred_whnf_tasks = 0;
     std::string scoped_retry_failure;
     unsigned work_budget = 1'000'000;
-    bool prune_substitution = true;
-    bool memoize_inference = true;
-    bool remember_closed_input_types = false;
-    bool profile_closed_input_types = false;
-    bool memoize_open = true;
-    bool memoize_close = false;
-    bool specialize_universes = true;
-    bool memoize_conversion = true;
+    SCOPE_OPTION(prune_substitution, true, true);
+    SCOPE_OPTION(memoize_inference, true, true);
+    SCOPE_OPTION(remember_closed_input_types, false, false);
+    SCOPE_OPTION(profile_closed_input_types, false, false);
+    SCOPE_OPTION(memoize_open, true, true);
+    SCOPE_OPTION(memoize_close, false, true);
+    SCOPE_OPTION(specialize_universes, true, true);
+    SCOPE_OPTION(memoize_conversion, true, true);
     bool memoize_whnf_path = false;
-    bool checked_conversion_inference = false;
-    bool project_before_beta = false;
-    bool cache_eta_context_failures = false;
-    bool stable_eta_contexts = false;
+    SCOPE_OPTION(checked_conversion_inference, false, true);
+    SCOPE_OPTION(project_before_beta, false, true);
+    SCOPE_OPTION(cache_eta_context_failures, false, true);
+    SCOPE_OPTION(stable_eta_contexts, false, true);
     bool track_eta_dependencies = false;
     bool cache_level_checks = false;
-    bool guard_level_cases = false;
-    bool rust_level_forms = false;
+    SCOPE_OPTION(guard_level_cases, false, true);
+    SCOPE_OPTION(rust_level_forms, false, false);
     bool compare_suspended_spines = false;
     bool bounded_spine_search = false;
     unsigned spine_work = 2048;
     bool typed_spine_proofs = false;
     unsigned temporary_cache_ways = 1;
     unsigned substitution_cache_ways = 1;
-    bool keep_recent_temporary = false;
-    bool measure_conversion_time = false;
-    bool measure_check_attempts = false;
-    bool measure_application_prefixes = false;
+    SCOPE_OPTION(keep_recent_temporary, false, false);
+    SCOPE_OPTION(measure_conversion_time, false, false);
+    SCOPE_OPTION(measure_check_attempts, false, false);
+    SCOPE_OPTION(measure_application_prefixes, false, false);
     uint64_t application_prefix_checks = 0, application_prefix_type_checks = 0,
              application_prefix_type_successes = 0;
-    bool measure_steps = false;
+    SCOPE_OPTION(measure_steps, false, false);
     std::array<uint64_t, static_cast<size_t>(Work::Count)> measured_steps{};
     enum class OpenSite : size_t { Apply, CheckedApply, Binder, Conversion, Reduction, Count };
     static constexpr std::array open_sites{"apply", "checked_apply", "binder", "conversion", "reduction"};
-    bool measure_open_sites = false;
-    bool measure_open_lengths = false;
+    SCOPE_OPTION(measure_open_sites, false, false);
+    SCOPE_OPTION(measure_open_lengths, false, false);
     struct OpenLength { uint64_t calls = 0, visits = 0; };
     std::array<std::array<OpenLength, 17>, 2> open_lengths{};
     uint64_t checked_verified_hits = 0, checked_hits = 0, checked_misses = 0;
     std::array<uint64_t, static_cast<size_t>(OpenSite::Count)> measured_open_sites{};
-    bool trace_eq_comparisons = false;
-    bool compare_spine_levels = true;
+    SCOPE_OPTION(trace_eq_comparisons, false, false);
+    SCOPE_OPTION(compare_spine_levels, true, true);
     std::clock_t conversion_cpu_ticks = 0;
-    bool hold_predicate_projections = false;
+    SCOPE_OPTION(hold_predicate_projections, false, false);
     bool hold_blocked_arithmetic = false;
     bool hold_large_nat_iterations = false;
-    bool reverse_type_comparison = false;
-    bool share_comparison_binders = false;
-    bool bidirectional_binders = false;
-    bool retry_unbounded_spines = true;
-    bool proof_aware_k = false;
+    SCOPE_OPTION(reverse_type_comparison, false, false);
+    SCOPE_OPTION(share_comparison_binders, false, true);
+    SCOPE_OPTION(bidirectional_binders, false, true);
+    SCOPE_OPTION(retry_unbounded_spines, true, true);
+    SCOPE_OPTION(proof_aware_k, false, true);
     bool partial_recursor_eta = false;
     bool eta_function_results = false;
     bool iterative_open = false;
     bool iterative_substitution = false;
     bool scoped_input_typing = false;
-    bool retry_scoped_input_typing = false;
-    bool retry_eta_expansion = false;
-    bool retry_suspended_spines = false;
-    bool reject_disjoint_constructors = false;
+    SCOPE_OPTION(retry_scoped_input_typing, false, true);
+    SCOPE_OPTION(retry_eta_expansion, false, true);
+    SCOPE_OPTION(retry_suspended_spines, false, true);
+    SCOPE_OPTION(reject_disjoint_constructors, false, true);
     bool iterative_whnf_spines = false;
     bool resume_deep_comparisons = false;
-    bool long_nat_chains = false;
-    bool lazy_nat_successor = false;
-    bool defer_closed_whnf = false;
+    SCOPE_OPTION(long_nat_chains, false, false);
+    SCOPE_OPTION(lazy_nat_successor, false, false);
+    SCOPE_OPTION(defer_closed_whnf, false, false);
     bool defer_scoped_whnf = false;
-    bool retry_scoped_whnf = false;
+    SCOPE_OPTION(retry_scoped_whnf, false, true);
     unsigned scoped_retry_budget = 0;
-    bool native_naturals = true;
-    bool native_big_arithmetic = false;
-    bool native_binary_arithmetic = false;
-    bool native_nat_division = false;
-    bool retry_binary_inputs = false;
-    bool retry_held_arithmetic = false;
-    bool retry_iterative_typing = false;
+    SCOPE_OPTION(native_naturals, true, true);
+    SCOPE_OPTION(native_big_arithmetic, false, true);
+    SCOPE_OPTION(native_binary_arithmetic, false, true);
+    SCOPE_OPTION(native_nat_division, false, true);
+    SCOPE_OPTION(retry_binary_inputs, false, true);
+    SCOPE_OPTION(retry_held_arithmetic, false, true);
+    SCOPE_OPTION(retry_iterative_typing, false, true);
     unsigned proof_retry_budget = 0;
     bool hold_numeric_head = true;
-    bool lazy_delta = false;
+    SCOPE_OPTION(lazy_delta, false, false);
     bool extended_lazy_delta = false;
-    bool retry_extended_lazy_delta = false;
-    bool ranked_lazy_delta = false;
-    bool staged_delta = false;
+    SCOPE_OPTION(retry_extended_lazy_delta, false, true);
+    SCOPE_OPTION(ranked_lazy_delta, false, false);
+    SCOPE_OPTION(staged_delta, false, false);
     bool iterative_application = false;
     bool iterative_binders = false;
     bool cache_failed_equalities = false;
     bool recursive_proof_types = false;
     bool eta_proof_fields = false;
-    bool prefer_proof_conversion = false;
-    bool prioritize_retries = false;
-    bool eta_known_sort = true;
+    SCOPE_OPTION(prefer_proof_conversion, false, true);
+    SCOPE_OPTION(prioritize_retries, false, true);
+    SCOPE_OPTION(eta_known_sort, true, true);
     bool early_proof_comparison = false;
-    bool early_typed_proofs = false;
-    bool erase_annotations = false;
-    bool share_universe_instantiations = true;
-    bool retry_eta_proof_fields = true;
-    bool retry_recursive_proof_types = true;
-    bool retry_wide_caches = true;
+    SCOPE_OPTION(early_typed_proofs, false, false);
+    SCOPE_OPTION(erase_annotations, false, false);
+    SCOPE_OPTION(share_universe_instantiations, true, true);
+    SCOPE_OPTION(retry_eta_proof_fields, true, true);
+    SCOPE_OPTION(retry_recursive_proof_types, true, true);
+    SCOPE_OPTION(retry_wide_caches, true, true);
     unsigned wide_cache_bits = 16;
-    bool spine_first = true;
-    bool batch_iota = true;
+    SCOPE_OPTION(spine_first, true, true);
+    SCOPE_OPTION(batch_iota, true, true);
     bool batch_beta = true;
-    bool retry_beta = true;
+    SCOPE_OPTION(retry_beta, true, true);
     bool beta_closures = false;
-    bool beta_iota_branch = false;
-    bool direct_iota = false;
-    bool fused_beta_substitution = false;
-    bool memoize_batch_open = false;
+    SCOPE_OPTION(beta_iota_branch, false, false);
+    SCOPE_OPTION(direct_iota, false, false);
+    SCOPE_OPTION(fused_beta_substitution, false, false);
+    SCOPE_OPTION(memoize_batch_open, false, true);
     unsigned batch_open_threshold = 0;
     unsigned batch_open_cache_bits = 12;
-    bool measure_batch_calls = false;
-    bool memoize_fused_open = false;
-    bool trim_batch_open = false;
-    bool batch_infer_application = false;
+    SCOPE_OPTION(measure_batch_calls, false, false);
+    SCOPE_OPTION(memoize_fused_open, false, false);
+    SCOPE_OPTION(trim_batch_open, false, false);
+    SCOPE_OPTION(batch_infer_application, false, true);
     bool batch_binders = false;
     bool batch_checked_application = false;
-    bool intern_temporary = true;
+    SCOPE_OPTION(intern_temporary, true, true);
+#undef SCOPE_OPTION
     Id out_param = missing, semi_out_param = missing, opt_param = missing, auto_param = missing;
     Id nat_name = missing, nat_zero = missing, nat_succ = missing, nat_add = missing, nat_mul = missing, nat_pow = missing;
     Id nat_pred = missing, nat_sub = missing, nat_shift_left = missing, nat_shift_right = missing, nat_brec_on = missing;
@@ -1008,7 +1033,7 @@ public:
         early_proof_comparison = early_proofs || saved_early;
         broad_binary_inputs = binary_inputs || saved_binary_inputs;
         if (diagnostic_budget) work_budget = diagnostic_budget;
-        profiling = &profile;
+        set_profile(&profile);
         try {
             check_body(declaration);
             profile.outcome = "accept";
@@ -1017,7 +1042,7 @@ public:
         } catch (const Invalid& failure) {
             profile.outcome = std::string("reject: ") + failure.what();
         } catch (...) {
-            profiling = nullptr;
+            set_profile(nullptr);
             batch_beta = saved_batch;
             recursive_proof_types = saved_proofs;
             eta_proof_fields = saved_fields;
@@ -1028,7 +1053,7 @@ public:
             string_certified = saved_string;
             throw;
         }
-        profiling = nullptr;
+        set_profile(nullptr);
         batch_beta = saved_batch;
         recursive_proof_types = saved_proofs;
         eta_proof_fields = saved_fields;
@@ -1044,7 +1069,7 @@ public:
                              bool proof_types, bool proof_fields, bool early_proofs, unsigned diagnostic_budget) const {
         auto snapshot = std::make_unique<Kernel>(*this);
         Profile profile;
-        snapshot->profiling = &profile;
+        snapshot->set_profile(&profile);
         snapshot->batch_beta = grouped;
         snapshot->recursive_proof_types |= proof_types;
         snapshot->eta_proof_fields |= proof_fields;
@@ -1799,7 +1824,15 @@ private:
         ++pruned;
         return true;
     }
+#ifdef SCOPECHECK_ARENA
+    static constexpr Profile* profiling = nullptr;
+    static void set_profile(Profile* profile) {
+        if (profile) throw FixedOptionConflict{};
+    }
+#else
     Profile* profiling = nullptr;
+    void set_profile(Profile* profile) { profiling = profile; }
+#endif
     std::array<bool, 4> certified_annotations{};
     void certify_annotation(const Decl& decl) {
         if (decl.kind != DeclKind::Def) return;
@@ -3642,7 +3675,7 @@ private:
     void describe_reduced_difference(Id a, Id b) {
         auto* report = profiling;
         unsigned saved_fuel = fuel;
-        profiling = nullptr;
+        set_profile(nullptr);
         auto describe_whnf = [&](Id term) {
             fuel = 100'000;
             try {
@@ -3660,11 +3693,11 @@ private:
             report->reduced_difference_right = describe_whnf(b);
         } catch (...) {
             fuel = saved_fuel;
-            profiling = report;
+            set_profile(report);
             throw;
         }
         fuel = saved_fuel;
-        profiling = report;
+        set_profile(report);
     }
     bool different_primitive_equalities(Expr a, Expr b, unsigned depth) {
         auto equality_domain = [&](Expr expression) {

@@ -963,8 +963,11 @@ int main(int argc, char* argv[]) {
     std::vector<size_t> phase_checkpoints;
     const char* path = nullptr;
     arena::Export export_file;
-    for (int i = 1; i < argc; ++i) {
+    for (int i = 1; i < argc; ++i) try {
         std::string_view arg(argv[i]);
+#ifdef SCOPECHECK_ARENA
+        if (arg.starts_with("--diagnose-")) throw arena::FixedOptionConflict{};
+#endif
         if (arg == "--load-only") load_only = true;
         else if (arg == "--stats") stats = true;
         else if (arg == "--phase-times") export_file.measure_phases = export_file.kernel.measure_conversion_time = true;
@@ -1308,6 +1311,10 @@ int main(int argc, char* argv[]) {
                          "[--scoped-retry-work=N] export.ndjson\n";
             return 3;
         }
+    }
+    catch (const arena::FixedOptionConflict& conflict) {
+        std::cerr << argv[i] << ": " << conflict.what() << '\n';
+        return 3;
     }
     if (!path) { std::cerr << "expected an export file path\n"; return 3; }
     if (load_only && (export_file.diagnose_line || export_file.diagnose_on_decline)) {

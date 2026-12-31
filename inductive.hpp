@@ -1188,6 +1188,18 @@ inline Id Kernel::open_batch_term(Id id, std::span<const Id> values, Id cutoff, 
     SCOPE_TERM_ROLE(Substitute);
     auto e = terms[id];
     if (skips(e, cutoff)) return id;
+#ifdef SCOPECHECK_ARENA
+    // Pruning has proved that this index is outside the enclosing binders.
+    // Keep the deep iterative path and charge the same work as the generic walk.
+    if (e.op == Op::Bound && !(iterative_substitution && depth >= max_depth / 2)) {
+        step(depth, Work::BatchSubstitute);
+        const Id index = e.a - cutoff;
+        if (index >= values.size()) return make(Op::Bound, e.a - static_cast<Id>(values.size()));
+        Id replacement = values[values.size() - 1 - index];
+        if (cutoff == 0 || skips(terms[replacement], 0)) return replacement;
+        return lift(replacement, 0, cutoff, depth + 1);
+    }
+#endif
     if (!memoize_batch_open || e.loose <= cutoff || e.op == Op::Bound)
         return open_batch_uncached(id, values, cutoff, depth);
     return cached_batch_open(id, cutoff, false, [&] { return open_batch_uncached(id, values, cutoff, depth); });
