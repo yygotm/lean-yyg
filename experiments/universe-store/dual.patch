@@ -1,0 +1,206 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -1,3 +1,4 @@
++#include <iostream>
+ #pragma once
+
+ #include "json.hpp"
+@@ -1164,6 +1165,7 @@
+         return id;
+     }
+     void finish() const {
++        std::cerr<<"trial calls="<<root_calls<<" stable="<<stable_calls<<" hits="<<root_hits<<" work="<<root_saved<<" promotions="<<promotions<<" terms="<<((1u<<28)-terms.bottom)<<" levels="<<((1u<<24)-levels.bottom)<<" args="<<persistent_args<<"\n";
+         if (quot_count != 0 && quot_count != quot_names.size()) throw Decline("incomplete quotient package");
+     }
+     unsigned native_flags() const {
+@@ -1237,6 +1239,8 @@
+ #ifdef SCOPECHECK_NODE_PROFILE
+         terms.finish();
+ #endif
++        pending.clear();
++        testing_body=false;
+         deferred_whnf_results.clear();
+         deferred_binders.clear();
+         current_params.clear();
+@@ -1325,6 +1329,8 @@
+
+     void check_body(const Decl& declaration) {
+         auto saved = begin_declaration(declaration.params);
++        input_levels = saved.levels;
++        testing_body = true;
+         CheckAttemptTimer attempt{measure_check_attempts ? &current_check_attempt() : nullptr, fuel,
+                                   work_budget, measure_check_attempts ? std::clock() : 0};
+         collect_closed_input_types = remember_closed_input_types;
+@@ -1338,6 +1344,7 @@
+             }
+             temporary_closed_input_types += pending_temporary_closed_input_types;
+             if (profile_closed_input_types) record_closed_input_profile(saved);
++            if (!pending.empty()) publish_roots(saved);
+         } catch (...) {
+             if (measure_check_attempts || (prioritize_retries && first_failure == AttemptFailure::Count)) {
+                 attempt.record_failure();
+@@ -1874,7 +1881,7 @@
+     }
+
+     static Id under_binder(Id loose) { return loose ? loose - 1 : 0; }
+-    Id frontier_of(Id id) const { return id < source_terms ? 0 : local_frontiers[id - source_terms]; }
++    Id frontier_of(Id id) const { return id < source_terms || id >= terms.limit ? 0 : local_frontiers[id - source_terms]; }
+     bool skips(Expr e, Id cutoff) {
+         if (!prune_substitution || e.loose > cutoff) return false;
+         ++pruned;
+@@ -2300,6 +2307,130 @@
+         Id b = l.kind == LevelKind::Succ ? 0 : subst_level(l.b, params, start, depth + 1);
+         return a == l.a && b == l.b ? id : level(l.kind, a, b);
+     }
++    struct RootKey {
++        Id term, n;
++        std::array<Id, 3> names{}, args{};
++        bool operator==(const RootKey&) const = default;
++    };
++    struct Published {
++        RootKey key;
++        Id epoch = 0, result = missing, cost = 0;
++    };
++    struct Promotion { RootKey key; Id slot, result, cost; };
++    std::vector<Published> published = std::vector<Published>(1u<<18);
++    std::vector<Promotion> pending;
++    std::vector<Id> saved_args;
++    size_t persistent_args = 0, input_levels = 0;
++    bool testing_body = false;
++    uint64_t root_calls=0, stable_calls=0, root_hits=0, root_saved=0, promotions=0;
++    struct Copied { Id serial, id, pinned; };
++    Id copy_serial = 0;
++    std::array<Copied, 2048> copies{};
++    unsigned copy_budget = 0;
++    Id pin_level(Id id, unsigned depth) {
++        if (id < input_levels || id >= levels.limit) return id;
++        if (!depth || !copy_budget) throw PinFailure{};
++        --copy_budget;
++        auto l = levels[id];
++        if (l.kind != LevelKind::Param) {
++            l.a = pin_level(l.a, depth - 1);
++            l.b = pin_level(l.b, depth - 1);
++        }
++        return levels.pin(l);
++    }
++    Id pin_term(Id id, const Scratch& s, unsigned depth) {
++        if (id < source_terms || id >= terms.limit) return id;
++        auto& m = copies[id % copies.size()];
++        if (m.serial == copy_serial && m.id == id) return m.pinned;
++        if (!depth || !copy_budget) throw PinFailure{};
++        --copy_budget;
++        auto v = terms[id];
++        auto save = [&](Id child){ return pin_term(child,s,depth-1); };
++        switch (v.op) {
++        case Op::Sort: v.a = pin_level(v.a,depth); break;
++        case Op::Const: {
++            if (v.c > 16 || persistent_args + saved_args.size() + v.c > (1u<<22) ||
++                s.arguments + saved_args.size() + v.c >= missing) throw PinFailure{};
++            Id offset = s.arguments + saved_args.size();
++            for (Id j=0;j<v.c;++j) saved_args.push_back(pin_level(arguments[v.b+j],depth));
++            v.b = offset;
++            break;
++        }
++        case Op::Let: v.c=save(v.c); [[fallthrough]];
++        case Op::Pi: case Op::Lam: v.a=save(v.a); v.b=save(v.b); break;
++        case Op::App:
++            v.a=save(v.a); v.b=save(v.b);
++            v.c=terms[v.a].op==Op::App ? terms[v.a].c : v.a;
++            break;
++        case Op::Proj: v.c=save(v.c); break;
++        default: throw PinFailure{};
++        }
++        m={copy_serial,id,terms.pin(v)};
++        return m.pinned;
++    }
++    void publish_roots(Scratch& s) {
++        for (const auto& x : pending) {
++            auto& slot=published[x.slot];
++            if (slot.epoch==0 || slot.key!=x.key || slot.result!=missing) continue;
++            Id term_mark=terms.bottom, level_mark=levels.bottom;
++            auto mark=saved_args.size();
++            if (!++copy_serial) { copies={}; ++copy_serial; }
++            copy_budget=1024;
++            try {
++                slot.result=pin_term(x.result,s,128);
++                slot.cost=x.cost;
++                ++promotions;
++            } catch (PinFailure&) {
++                terms.bottom=term_mark; levels.bottom=level_mark; saved_args.resize(mark);
++            }
++        }
++        arguments.resize(s.arguments);
++        arguments.insert(arguments.end(),saved_args.begin(),saved_args.end());
++        s.arguments=arguments.size();
++        persistent_args+=saved_args.size();
++        saved_args.clear();
++    }
++    Id instantiate_root(Id id, const std::vector<Id>& params, Id start, unsigned depth) {
++        ++root_calls;
++        Id n=params.size(), key=id*2654435761u;
++        if (!testing_body || id>=source_terms || n>3 || spine_expired)
++            return instantiate_uncached(id,params,start,depth);
++        RootKey k{id,n};
++        for (Id i=0;i<n;++i) {
++            Id arg=arguments[start+i];
++            // IDs below the watermark denote immutable input levels. Reject
++            // scratch IDs even if their old numeric value was in a cached key.
++            if (arg>=input_levels && arg<levels.limit)
++                return instantiate_uncached(id,params,start,depth);
++            k.names[i]=params[i]; k.args[i]=arg;
++            key=(key*16777619u)^arg;
++        }
++        ++stable_calls;
++        Id index=(key*2246822519u)>>14;
++        auto& slot=published[index];
++        if (!slot.epoch || slot.key!=k) {
++            slot={k,epoch};
++            return instantiate_uncached(id,params,start,depth);
++        }
++        if (slot.result!=missing) {
++            if (fuel>spine_fuel_floor && slot.cost<fuel-spine_fuel_floor &&
++                depth<max_depth && slot.cost<max_depth-depth) {
++                ++root_hits; root_saved+=slot.cost;
++                fuel-=slot.cost;
++                return slot.result;
++            }
++            return instantiate_uncached(id,params,start,depth);
++        }
++        unsigned before=fuel;
++        Id r=instantiate_uncached(id,params,start,depth);
++        if (slot.epoch!=epoch && before-fuel>=8 && before-fuel<max_depth &&
++            !spine_expired && pending.size()<4096) {
++            pending.push_back({k,index,r,before-fuel});
++        }
++        return r;
++    }
++
++    template<bool root=true>
+     Id instantiate(Id id, const std::vector<Id>& params, Id start, unsigned depth) {
+         SCOPE_TERM_ROLE(Substitute);
+         if (params.empty()) return id;
+@@ -2313,7 +2444,7 @@
+             return slot.result;
+         }
+         cache_event(Cache::Specialization, false, slot.epoch == epoch);
+-        Id result = instantiate_uncached(id, params, start, depth);
++        Id result = root ? instantiate_root(id, params, start, depth) : instantiate_uncached(id, params, start, depth);
+         slot = {params.data(), epoch, id, start, result};
+         return result;
+     }
+@@ -2347,11 +2478,11 @@
+             return make(e.op, e.a, offset, e.c);
+         }
+         case Op::App: case Op::Lam: case Op::Pi:
+-            return rebuild(id, instantiate(e.a, params, start, depth + 1), instantiate(e.b, params, start, depth + 1));
++            return rebuild(id, instantiate<false>(e.a, params, start, depth + 1), instantiate<false>(e.b, params, start, depth + 1));
+         case Op::Let:
+-            return rebuild(id, instantiate(e.a, params, start, depth + 1), instantiate(e.b, params, start, depth + 1),
+-                           instantiate(e.c, params, start, depth + 1));
+-        case Op::Proj: return rebuild(id, e.a, e.b, instantiate(e.c, params, start, depth + 1));
++            return rebuild(id, instantiate<false>(e.a, params, start, depth + 1), instantiate<false>(e.b, params, start, depth + 1),
++                           instantiate<false>(e.c, params, start, depth + 1));
++        case Op::Proj: return rebuild(id, e.a, e.b, instantiate<false>(e.c, params, start, depth + 1));
+         default: return id;
+         }
+     }

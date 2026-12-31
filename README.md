@@ -23,6 +23,13 @@ python3 verify_literal_conflicts.py ./scopecheck-arena "$LEANCHECKER" "$CORPUS/b
 
 ## 性能の比較
 
+2027/1/1 に、通常の5入力へ一般宣言の依存閉包を加えた6入力で [格納領域と宇宙代入の再利用](experiments/universe-store/README.md) を比較した。入力と一時項の領域をあらかじめ確保する版は全6入力を受理し、合計Irを **2.92%削減**。さらに宣言間の宇宙代入キャッシュを加えると基準版より3.65%増加したため、キャッシュは見送った。領域変更版は次のコマンドで個別にビルドできる。仮想アドレス空間の確保量と項数・宇宙数の上限が標準版と異なる。
+
+```sh
+python3 experiments/universe-store/build_layout.py --probes "$PROBES" "$REPORT" --output ./scopecheck-layout
+SCOPECHECK_BINARY="$PWD/scopecheck-layout" sh run-arena.sh "$IN"
+```
+
 ### 全体の命令参照数と競争力
 
 固定Mathlib全体（SHA-256先頭 `69b9d2463f562f5a`）で、査読者が2027/1/1 04:36–06:46 JSTに計測した旧版 `9a3b249` の固定PGO版は **2,180,878,852,811 Ir**。Callgrind 3.26.0 の `full-combined.cg` と終了ログで、全820,355宣言の受理、終了値0、集計値を確認した。バイナリのSHA-256は `d713adce7608f704df67526ac5dceb9e5908590291f6b284fd3334c21bda5424`。60億で割った参考値は363.48秒。CallgrindのIrとArenaのハードウェア命令数は異なる指標であり、公式タイム・順位は未取得。

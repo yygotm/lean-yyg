@@ -1,0 +1,62 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -40,6 +40,7 @@
+
+ enum class LevelKind : Id { Zero, Succ, Max, IMax, Param };
+ enum class FieldSort : uint8_t { Proof, Data, Depends };
++struct PinFailure {};
+ struct Level {
+     LevelKind kind;
+     bool polymorphic = false;
+@@ -194,6 +195,37 @@
+ #define SCOPE_OPTION(name, initial, fixed) bool name = initial
+ #endif
+
++// Experimental Linux-only store. Reserve virtual space, commit only pages used.
++// The input and scratch stack grow up, published pure substitutions grow down.
++template<class T, Id end, Id quota> struct DualArena {
++    static_assert(std::is_trivially_destructible_v<T>);
++    static constexpr Id limit = end - quota;
++    std::allocator<T> alloc;
++    T* data_ = alloc.allocate(end);
++    Id count = 0, bottom = end;
++    DualArena() = default;
++    DualArena& operator=(const DualArena&) = delete;
++    DualArena(std::initializer_list<T> init) { for (auto x : init) push_back(x); }
++    DualArena(const DualArena& x) : count(x.count), bottom(x.bottom) {
++        std::uninitialized_copy_n(x.data_,count,data_);
++        std::uninitialized_copy_n(x.data_+bottom,end-bottom,data_+bottom);
++    }
++    ~DualArena() { alloc.deallocate(data_, end); }
++    size_t size() const { return count; }
++    T& operator[](size_t i) { return data_[i]; }
++    const T& operator[](size_t i) const { return data_[i]; }
++    void resize(size_t n) { if (n > count) throw Decline("unexpected arena growth"); count = n; }
++    template<class... A> void emplace_back(A... args) {
++        if (count == limit) throw Decline("trial input arena limit");
++        std::construct_at(data_ + count++, args...);
++    }
++    void push_back(T v) { emplace_back(v); }
++    Id pin(T v) {
++        if (bottom == limit) throw PinFailure{};
++        std::construct_at(data_ + --bottom, v);
++        return bottom;
++    }
++};
+ class Kernel {
+ public:
+     enum class Work : size_t { Other, Whnf, Beta, Open, Close, Lift, BatchSubstitute, Iota, Infer, Defeq,
+@@ -243,11 +275,11 @@
+         };
+         EqTrace first_eq, busiest_eq;
+     };
+-    std::vector<Level> levels = {{LevelKind::Zero}};
++    DualArena<Level,1u<<24,1u<<20> levels = {{LevelKind::Zero}};
+ #ifdef SCOPECHECK_NODE_PROFILE
+     ProfiledTerms terms;
+ #else
+-    std::vector<Expr> terms;
++    DualArena<Expr,1u<<28,1u<<22> terms;
+ #endif
+     std::vector<Id> arguments;
+     uint64_t pruned = 0;
