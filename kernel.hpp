@@ -1917,8 +1917,9 @@ private:
             profiling->deepest_work = work;
         }
         if (depth >= max_depth) throw Decline("kernel recursion depth limit");
-        if (fuel == 0) throw Decline("kernel work limit");
-        if (bounded_spine_search && spine_fuel_floor && fuel <= spine_fuel_floor) {
+        // Only a bounded search installs a nonzero floor.
+        if (fuel <= spine_fuel_floor) {
+            if (!fuel) throw Decline("kernel work limit");
             if (!soft_spine_limit) throw SpineSearchLimit{};
             if (!spine_expired) {
                 spine_expired = true;
