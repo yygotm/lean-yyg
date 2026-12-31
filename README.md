@@ -664,6 +664,14 @@ CSLib `8279282593a9c0903f6632ff173309b06808747f` は公式と同じSHA-256 `03c6
 
 小規模493件では正例235件受理・23件保留、反例155件拒否・80件保留。誤判定・時間切れは0件で、従来判定の後退も0件だった。追加の採点対象 `grind-ring-5` と `unit-like-eta-fail` は両方受理。公式の未採点12件は3件受理・3件拒否・6件保留。各入力は固定デプロイのSHA-256と照合した。ログは `profile/lexical-input-final/`。
 
+上記の再試行と拒否規則を両方有効にして、同じ固定Mathlib全118,667,316行・820,355宣言を再検査し受理した。CPU 894.79秒、壁時計894.90秒、最大RSS 2,505,728 KiB。CPU 2、15 GiB、バイナリSHA-256 `5ea9c4909d346681c53aab3bb59af1e00a62be7942e6640ef864675d3409c9e4`。同じコアとメモリ上限の最速実測870.63秒に対して2.8%の増加。ログは `profile/lexical-input-final/mathlib.*`。
+
+実体化しなくてよい帰納仮定をリカーサ規則の束縛参照から確認する試作では、Reachabilityの停止宣言をグループ化βで再プレイしたときの一括代入workが9,809,529から7,051,573に減った。全入力の両試行は同じ宣言で保留した。CPUは19.09秒から18.66秒。別の試作でリカーサの短い引数列をスタックに置くと、固定先頭8,441,206行のCPU中央値は26.19秒から26.11秒だった。ログは `profile/lazy-iota-arguments/` と `profile/stack-iota-arguments/`。
+
+一括代入の対象式と使用される引数列が同じ場合に結果を宣言内で共有する試作は、先頭8,441,206行で437,955回再利用した。CPU中央値は28.34秒から28.88秒。Smoothの依存閉包での中央値は、両構成とも小数第2位までで8.26秒だった。ログは `profile/batch-root-reuse/`。
+
+β代入を保留し、先に適用の頭部と引数の対応を調べる試作は、先頭8,441,206行で27,551回の型変換を決着した。両構成とも受理し、CPU中央値は25.37秒から26.05秒だった。Smoothの依存閉包では6,004回決着し、7.16秒から7.46秒だった。ログは `profile/suspended-beta-spines/`。
+
 ### Cedarの旧版射影
 
 固定Cedarの入力はLean 4.36.0とlean4export 3.1.0で生成し、公式SHA-256 `787b0e0790186f14f79f450896650fe120cd64efcdb4ca9220667612519f0a79` に一致した。最初の検査は1,040,129行目の `ByteArray.utf8DecodeChar?_utf8EncodeChar_append` で、`Exists` の証明フィールドを射影できず誤拒否した。
@@ -671,6 +679,14 @@ CSLib `8279282593a9c0903f6632ff173309b06808747f` は公式と同じSHA-256 `03c6
 旧形式では検査済みの単一コンストラクタから射影の型を求め、帰納型の引数の数をパラメータと添字の合計で照合する。射影元がPropなら、取り出すフィールドと、その型を求めるのに必要な先行フィールドがPropであることを確認する。固定Leanとの独立正反例は、証明・添字付きデータの射影2件を両方が受理し、証明からデータを直接または依存フィールドを通じて取り出す2件を両方が拒否した。再実行は `python3 verify_legacy_projections.py ./scopecheck path/to/lean-4.36.0/bin path/to/output`。[Lean 4.36.0の射影規則](https://github.com/leanprover/lean4/blob/v4.36.0/src/kernel/type_checker.cpp#L231-L275)
 
 修正後は全15,913,292行・146,058宣言を受理した。Linux CPU 8でCPU 216.44秒、壁時計216.46秒、最大RSS 729,840 KiB。ログは `profile/legacy-proof-projections/cedar.*`。[公式Cedar入力](https://github.com/leanprover/lean-kernel-arena/blob/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/tests/cedar.yaml)
+
+### ηと定義展開の再試行
+
+`--retry-eta-expansion` は型変換で保留した宣言に限り、部分適用されたリカーサと構造体を返す関数のη展開を有効にする。`--retry-suspended-spines` は型変換・深さ・作業量で保留したとき、定義展開後の頭部を確認し、対応する適用引数だけに代入する経路を試す。各試行の予算は既存予算と25万workの小さい方。
+
+両経路を有効にした小規模493件では、正例241件受理・17件保留、反例155件拒否・80件保留。誤判定、時間切れ、従来判定の後退は0件。追加受理は `rec-k-partial-eta`、`128_unitLikePi`、`131_unitLikeNested`、`136_etaCtor`、`137_etaRecStruct`、`138_etaRuleK`。すべて固定Leanも受理した。独立51件の判定も維持した。ログは `profile/bounded-conversion-retries/`。
+
+con-lecheの公式SHA-256は `18657ec210a349c4d817057beba0a827c10dcb23c500e79787fa3f1cf4e5c468`。最初の全入力検査は3,587,880行目の `ConLeche.Json.unescape_sound` で深さ上限に達した。443,320行の依存閉包を固定Leanは受理し、Scopecheckも遅延展開の再試行を加えて受理した。全入力で遅延展開を有効にした検査はその宣言を越え、3,798,263行目の `ConLeche.Frontend.scanBinderInfo_agrees` で作業量上限に達した。次の停止宣言の519,623行の依存閉包は固定Leanが受理し、Scopecheckは有限判定で約413万の一括代入workを記録した。ログは `profile/con-leche-depth/` と `profile/con-leche-work/`。[公式con-leche入力](https://github.com/leanprover/lean-kernel-arena/blob/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/tests/con-leche.yaml)
 
 ### 同一ArenaデプロイでのMathlib全体
 

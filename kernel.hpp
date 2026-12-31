@@ -245,6 +245,8 @@ public:
     bool iterative_substitution = false;
     bool scoped_input_typing = false;
     bool retry_scoped_input_typing = false;
+    bool retry_eta_expansion = false;
+    bool retry_suspended_spines = false;
     bool reject_disjoint_constructors = false;
     bool iterative_whnf_spines = false;
     bool resume_deep_comparisons = false;
@@ -363,6 +365,7 @@ public:
     }
 
 private:
+    enum class ConversionRetry { EtaExpansion, SuspendedSpines };
     bool check_preferred_proofs(const Decl& declaration) {
         struct RestoreProofMode {
             Kernel& kernel;
@@ -395,6 +398,9 @@ private:
             bool retry_typing = retry_iterative_typing && depth_limit && (!iterative_application || !iterative_binders);
             if (retry_scoped_input_typing && depth_limit && !scoped_input_typing &&
                 check_with_scoped_input_retry(declaration)) return;
+            if (retry_suspended_spines && !compare_suspended_spines &&
+                (depth_limit || reason == "kernel work limit" || reason == "conversion outside the implemented rules") &&
+                check_with_conversion_retry(declaration, ConversionRetry::SuspendedSpines)) return;
             bool accepted = retry_arithmetic && (check_with_restricted_reduction(declaration, true, false, false) ||
                                                  check_with_restricted_reduction(declaration, true, true, false));
             if (!accepted && retry_typing)
@@ -410,7 +416,41 @@ private:
             if (!accepted && retry_scoped_whnf && !defer_scoped_whnf &&
                 (depth_limit || (scoped_retry_budget && reason == "kernel work limit")))
                 accepted = check_with_scoped_whnf_retry(declaration);
+            if (!accepted && retry_eta_expansion && reason == "conversion outside the implemented rules" &&
+                (!partial_recursor_eta || !eta_function_results))
+                accepted = check_with_conversion_retry(declaration, ConversionRetry::EtaExpansion);
             if (!accepted) throw;
+        }
+    }
+    bool check_with_conversion_retry(const Decl& declaration, ConversionRetry strategy) {
+        struct RestoreConversion {
+            Kernel& kernel;
+            bool recursors, results, spines;
+            unsigned budget;
+            ~RestoreConversion() {
+                kernel.partial_recursor_eta = recursors;
+                kernel.eta_function_results = results;
+                kernel.compare_suspended_spines = spines;
+                kernel.work_budget = budget;
+            }
+        } restore{*this, partial_recursor_eta, eta_function_results, compare_suspended_spines, work_budget};
+        if (strategy == ConversionRetry::SuspendedSpines) compare_suspended_spines = true;
+        else {
+            partial_recursor_eta = true;
+            eta_function_results = true;
+        }
+        work_budget = std::min(work_budget, 250'000u);
+        return try_check_with_active_modes(declaration);
+    }
+    bool try_check_with_active_modes(const Decl& declaration) {
+        if (prefer_proof_conversion && check_preferred_proofs(declaration)) return true;
+        try {
+            check_with_beta_retry(declaration);
+            return true;
+        } catch (const Decline&) {
+            return false;
+        } catch (const Invalid&) {
+            return false;
         }
     }
     bool check_with_scoped_input_retry(const Decl& declaration) {
@@ -427,15 +467,7 @@ private:
         scoped_input_typing = true;
         iterative_substitution = true;
         work_budget = std::min(work_budget, 250'000u);
-        if (prefer_proof_conversion && check_preferred_proofs(declaration)) return true;
-        try {
-            check_with_beta_retry(declaration);
-            return true;
-        } catch (const Decline&) {
-            return false;
-        } catch (const Invalid&) {
-            return false;
-        }
+        return try_check_with_active_modes(declaration);
     }
     bool check_with_scoped_whnf_retry(const Decl& declaration) {
         struct RestoreScopedRetry {

@@ -896,6 +896,8 @@ int main(int argc, char* argv[]) {
         else if (arg == "--iterative-substitution") export_file.kernel.iterative_substitution = true;
         else if (arg == "--scoped-input-typing") export_file.kernel.scoped_input_typing = true;
         else if (arg == "--retry-scoped-input-typing") export_file.kernel.retry_scoped_input_typing = true;
+        else if (arg == "--retry-eta-expansion") export_file.kernel.retry_eta_expansion = true;
+        else if (arg == "--retry-suspended-spines") export_file.kernel.retry_suspended_spines = true;
         else if (arg == "--reject-disjoint-constructors") export_file.kernel.reject_disjoint_constructors = true;
         else if (arg == "--long-nat-chains") export_file.kernel.long_nat_chains = true;
         else if (arg == "--lazy-nat-successor") export_file.kernel.lazy_nat_successor = true;
@@ -1084,7 +1086,8 @@ int main(int argc, char* argv[]) {
                          "[--reverse-type-comparison] [--share-comparison-binders] [--bidirectional-binders] "
                          "[--no-unbounded-spine-retry] [--proof-aware-k] [--partial-recursor-eta] [--eta-function-results] "
                          "[--iterative-whnf-spines] [--iterative-open] [--iterative-substitution] "
-                         "[--scoped-input-typing] [--retry-scoped-input-typing] "
+                         "[--scoped-input-typing] [--retry-scoped-input-typing] [--retry-eta-expansion] "
+                         "[--retry-suspended-spines] "
                          "[--diagnose-resume-deep-comparisons] [--reject-disjoint-constructors] "
                          "[--long-nat-chains] [--retry-extended-lazy-delta] "
                          "[--lazy-nat-successor] [--defer-closed-whnf] [--defer-scoped-whnf] [--retry-scoped-whnf] "
