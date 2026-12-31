@@ -1,0 +1,117 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -1165,6 +1165,9 @@
+         return id;
+     }
+     void finish() const {
++        for (const auto& r : observed)
++            std::cerr<<"closed calls="<<r.all<<" candidates="<<r.candidates<<" first="<<r.first
++                     <<" cross="<<r.repeat<<" stable="<<r.stable<<std::endl;
+         std::cerr<<"trial calls="<<root_calls<<" stable="<<stable_calls<<" hits="<<root_hits<<" work="<<root_saved<<" promotions="<<promotions<<" terms="<<((1u<<28)-terms.bottom)<<" levels="<<((1u<<24)-levels.bottom)<<" args="<<persistent_args<<"\n";
+         if (quot_count != 0 && quot_count != quot_names.size()) throw Decline("incomplete quotient package");
+     }
+@@ -1241,6 +1244,7 @@
+         terms.finish();
+ #endif
+         pending.clear();
++        for (auto& row:observed) row.reset();
+         testing_body=false;
+         deferred_whnf_results.clear();
+         deferred_binders.clear();
+@@ -1332,6 +1336,16 @@
+         auto saved = begin_declaration(declaration.params);
+         input_levels = saved.levels;
+         testing_body = true;
++        observed_mode = 0;
++        const std::array modes{
++            !batch_beta, !hold_numeric_head, broad_binary_inputs, !bounded_spine_search,
++            recursive_proof_types, eta_proof_fields, wide_cache_active, hold_blocked_arithmetic,
++            hold_large_nat_iterations, iterative_application, iterative_binders, extended_lazy_delta,
++            cache_level_checks, track_eta_dependencies, resume_deep_comparisons, defer_scoped_whnf,
++            scoped_input_typing, partial_recursor_eta, eta_function_results, compare_suspended_spines,
++        };
++        for (bool b : modes) observed_mode = observed_mode*2 + b;
++
+         CheckAttemptTimer attempt{measure_check_attempts ? &current_check_attempt() : nullptr, fuel,
+                                   work_budget, measure_check_attempts ? std::clock() : 0};
+         collect_closed_input_types = remember_closed_input_types;
+@@ -1346,6 +1360,7 @@
+             temporary_closed_input_types += pending_temporary_closed_input_types;
+             if (profile_closed_input_types) record_closed_input_profile(saved);
+             if (!pending.empty()) publish_roots(saved);
++            for (auto& row:observed) row.complete();
+         } catch (...) {
+             if (measure_check_attempts || (prioritize_retries && first_failure == AttemptFailure::Count)) {
+                 attempt.record_failure();
+@@ -2422,6 +2437,37 @@
+     std::vector<Id> saved_args;
+     size_t persistent_args = 0, input_levels = 0;
+     bool testing_body = false;
++    // Observe only successful ordinary bodies. No cached answers.
++    struct Observations {
++        std::unordered_set<uint64_t> seen, in_body;
++        uint64_t candidates=0, all=0, first=0, repeat=0, stable=0;
++        uint64_t current=0, current_closed=0, current_stable=0;
++        void complete() {
++            all+=current;
++            candidates+=current_closed;
++            stable+=current_stable;
++            for (auto key : in_body) {
++                if (seen.insert(key).second) ++first; else ++repeat;
++            }
++        }
++        void reset() {
++            current=current_closed=current_stable=0;
++            in_body.clear();
++        }
++    };
++    std::array<Observations,3> observed;
++    unsigned observed_mode=0;
++    void observe(unsigned which, Id id, Id result, Id mode=0) {
++        if (!testing_body || spine_expired) return;
++        auto& counts=observed[which];
++        ++counts.current;
++        if (id >= source_terms || terms[id].loose || terms[id].polymorphic ||
++            terms[result].loose || terms[result].polymorphic || frontier_of(result)) return;
++        ++counts.current_closed;
++        if (durable(result)) ++counts.current_stable;
++        counts.in_body.insert((uint64_t{observed_mode*4+mode}<<32)|id);
++    }
++
+     uint64_t root_calls=0, stable_calls=0, root_hits=0, root_saved=0, promotions=0;
+     struct Copied { Id serial, id, pinned; };
+     Id copy_serial = 0;
+@@ -2942,13 +2988,16 @@
+         uint64_t before_spine = spine_search_cutoffs;
+         if (!memoize_whnf_path) {
+             Id result = whnf_uncached(id, depth, delta, hold);
+-            if (before == eta_cycle_cutoffs && before_spine == spine_search_cutoffs && !spine_expired)
++            if (before == eta_cycle_cutoffs && before_spine == spine_search_cutoffs && !spine_expired) {
++                observe(0,id,result,mode);
+                 slot = {epoch, id, result, mode};
++            }
+             return result;
+         }
+         NormalPath path{{}, 0, mode};
+         Id result = whnf_uncached(id, depth, delta, hold, &path);
+         if (before == eta_cycle_cutoffs && before_spine == spine_search_cutoffs && !spine_expired) {
++            observe(0,id,result,mode);
+             for (unsigned i = 0; i < path.size; ++i) {
+                 Id term = path.terms[i];
+                 auto& intermediate = cache_slot(normal_cache, wide_normal, term * 2654435761u, mode);
+@@ -4138,6 +4187,7 @@
+         Id cached = checked_cached_type(id);
+         if (cached != missing) return cached;
+         Id type = infer_checked_uncached(id, depth);
++        observe(2,id,type);
+         // Checking a raw input never reads this cache.
+         if (!spine_expired)
+             cache_slot(checked_inference_cache, wide_checked_inference, id * 2654435761u) = {epoch, id, type};
+@@ -4208,6 +4258,7 @@
+         cache_event(Cache::Infer, false, slot.epoch == epoch);
+         auto started = profile_closed_input_types && persistent ? std::clock() : std::clock_t(-1);
+         Id type = infer_uncached(id, depth);
++        observe(1,id,type);
+         if (spine_expired) return type;
+         slot = {epoch, id, type};
+         if (persistent && !terms[type].loose && !terms[type].polymorphic) {

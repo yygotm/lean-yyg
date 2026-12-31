@@ -1,0 +1,215 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -280,7 +280,7 @@
+ #ifdef SCOPECHECK_NODE_PROFILE
+     ProfiledTerms terms;
+ #else
+-    DualArena<Expr,1u<<28,1u<<22> terms;
++    DualArena<Expr,1u<<28,1u<<26> terms;
+ #endif
+     std::vector<Id> arguments;
+     uint64_t pruned = 0;
+@@ -1231,6 +1231,7 @@
+         terms.start();
+ #endif
+         source_terms = terms.size();
++        extend_indices();
+         in_declaration = true;
+         fuel = work_budget;
+         return scratch_sizes();
+@@ -1462,6 +1463,97 @@
+     }
+
+ public:
++    // Values in these two indices are immutable. Never insert scratch or
++    // pending copies. A full probe window can only cost a cache miss.
++    struct StructuralIndex {
++        unsigned shift;
++        std::vector<Id> slots;
++        size_t inputs = 0;
++        Id high;
++        StructuralIndex(unsigned bits, Id end)
++            : shift(64 - bits), slots(size_t{1} << bits, missing), high(end) {}
++
++        template<class Match>
++        Id lookup(uint64_t hash, Match same, Id insert = missing) {
++            size_t i = hash >> shift;
++            for (unsigned left = 16; left; --left) {
++                Id candidate = slots[i];
++                if (candidate == missing) {
++                    if (insert != missing) slots[i] = insert;
++                    break;
++                }
++                if (same(candidate)) return candidate;
++                i = (i + 1) & (slots.size() - 1);
++            }
++            return missing;
++        }
++
++        template<class Table, class Add>
++        void extend(const Table& table, Id end, unsigned bits, Add add) {
++            const size_t needed = 2 * (table.size() + end - table.bottom);
++            if (slots.size() < needed && shift > 64 - bits) {
++                do { --shift; } while (shift > 64 - bits && (size_t{1} << (64-shift)) < needed);
++                slots.assign(size_t{1} << (64-shift), missing);
++                inputs = 0;
++                high = end;
++            }
++            while (inputs < table.size()) add(static_cast<Id>(inputs++));
++            while (high > table.bottom) add(--high);
++        }
++    };
++    StructuralIndex indexed_terms{16, 1u<<28}, indexed_levels{12, 1u<<24};
++
++    static uint64_t mix_index(uint64_t h, Id tag) {
++        return ((h ^ (h >> 29)) + tag) * 0xBF58476D1CE4E5B9ull;
++    }
++    Id match_level(LevelKind kind, Id a, Id b, Id insert = missing) {
++        uint64_t h = ((uint64_t{a} << 32) | b) * 0x9E3779B97F4A7C15ull;
++        return indexed_levels.lookup(mix_index(h, static_cast<Id>(kind)), [&](Id id) {
++            const auto& l = levels[id];
++            return l.kind == kind && l.a == a && l.b == b;
++        }, insert);
++    }
++    Id match_const(Id name, std::span<const Id> us, Id insert = missing) {
++        uint64_t h = name;
++        for (Id u : us) h = (h ^ u) * 0x9E3779B97F4A7C15ull;
++        return indexed_terms.lookup(mix_index(h, static_cast<Id>(Op::Const)), [&](Id id) {
++            const auto& e = terms[id];
++            return e.op == Op::Const && e.a == name && e.c == us.size() &&
++                   std::equal(us.begin(), us.end(), arguments.begin() + e.b);
++        }, insert);
++    }
++    Id match_node(Op op, Id a, Id b, Id c, Id insert = missing) {
++        if (op == Op::Const)
++            return match_const(a, std::span<const Id>(arguments).subspan(b, c), insert);
++        uint64_t h = ((uint64_t{a} << 32) | b) * 0x9E3779B97F4A7C15ull;
++        if (op == Op::Let || op == Op::Proj) h ^= c * 0xD6E8FEB86659FD93ull;
++        return indexed_terms.lookup(mix_index(h, static_cast<Id>(op)), [&](Id id) {
++            const auto& e = terms[id];
++            return e.op == op && e.a == a && e.b == b && e.c == c;
++        }, insert);
++    }
++    bool durable(Id id) const { return id < source_terms || id >= terms.limit; }
++    bool stable_children(Op op, Id a, Id b, Id c) const {
++        switch (op) {
++        case Op::Let: if (!durable(c)) return false; [[fallthrough]];
++        case Op::Lam: case Op::Pi: case Op::App: return durable(a) && durable(b);
++        case Op::Proj: return durable(c);
++        case Op::Sort: return a < indexed_levels.inputs || a >= levels.limit;
++        case Op::Local: case Op::BinaryNat: return false;
++        default: return true;
++        }
++    }
++    void extend_indices() {
++        indexed_levels.extend(levels, 1u<<24, 21, [&](Id id) {
++            const auto& l = levels[id];
++            match_level(l.kind, l.a, l.b, id);
++        });
++        indexed_terms.extend(terms, 1u<<28, 28, [&](Id id) {
++            const auto& e = terms[id];
++            if (e.op != Op::Local && e.op != Op::BinaryNat) match_node(e.op, e.a, e.b, e.c, id);
++        });
++    }
++
+     Id make(Op op, Id a = 0, Id b = 0, Id c = 0) {
+         SCOPE_TERM_ROLE(Other);
+         if (op == Op::App) c = terms[a].op == Op::App ? terms[a].c : a;
+@@ -1500,6 +1592,13 @@
+                 }
+             }
+             cache_event(Cache::Temporary, false, slot->epoch == epoch);
++            if (stable_children(op, a, b, c)) {
++                Id known = match_node(op, a, b, c);
++                if (known != missing) {
++                    *slot = {epoch, known};
++                    return known;
++                }
++            }
+         }
+         Id loose = 0;
+         bool poly = false;
+@@ -1990,7 +2089,8 @@
+             auto stored = levels[slot.level];
+             if (stored.kind == kind && stored.a == a && stored.b == b) return slot.level;
+         }
+-        Id result = load_level(kind, a, b);
++        Id result = match_level(kind, a, b);
++        if (result == missing) result = load_level(kind, a, b);
+         slot = {epoch, result};
+         return result;
+     }
+@@ -2317,7 +2417,7 @@
+         Id epoch = 0, result = missing, cost = 0;
+     };
+     struct Promotion { RootKey key; Id slot, result, cost; };
+-    std::vector<Published> published = std::vector<Published>(1u<<18);
++    std::vector<Published> published = std::vector<Published>(1u<<22);
+     std::vector<Promotion> pending;
+     std::vector<Id> saved_args;
+     size_t persistent_args = 0, input_levels = 0;
+@@ -2336,7 +2436,8 @@
+             l.a = pin_level(l.a, depth - 1);
+             l.b = pin_level(l.b, depth - 1);
+         }
+-        return levels.pin(l);
++        Id known = match_level(l.kind, l.a, l.b);
++        return known == missing ? levels.pin(l) : known;
+     }
+     Id pin_term(Id id, const Scratch& s, unsigned depth) {
+         if (id < source_terms || id >= terms.limit) return id;
+@@ -2353,6 +2454,13 @@
+                 s.arguments + saved_args.size() + v.c >= missing) throw PinFailure{};
+             Id offset = s.arguments + saved_args.size();
+             for (Id j=0;j<v.c;++j) saved_args.push_back(pin_level(arguments[v.b+j],depth));
++            const size_t first = offset - s.arguments;
++            Id known = match_const(v.a, std::span<const Id>(saved_args).subspan(first, v.c));
++            if (known != missing) {
++                saved_args.resize(first);
++                m = {copy_serial, id, known};
++                return known;
++            }
+             v.b = offset;
+             break;
+         }
+@@ -2365,16 +2473,20 @@
+         case Op::Proj: v.c=save(v.c); break;
+         default: throw PinFailure{};
+         }
+-        m={copy_serial,id,terms.pin(v)};
++        Id existing = v.op == Op::Const ? missing : match_node(v.op, v.a, v.b, v.c);
++        m = {copy_serial, id, existing == missing ? terms.pin(v) : existing};
+         return m.pinned;
+     }
+     void publish_roots(Scratch& s) {
++        if (!++copy_serial) { copies={}; ++copy_serial; }
+         for (const auto& x : pending) {
++            if (terms.bottom == terms.limit || levels.bottom == levels.limit ||
++                persistent_args + saved_args.size() >= (1u << 22)) break;
+             auto& slot=published[x.slot];
+             if (slot.epoch==0 || slot.key!=x.key || slot.result!=missing) continue;
+             Id term_mark=terms.bottom, level_mark=levels.bottom;
+             auto mark=saved_args.size();
+-            if (!++copy_serial) { copies={}; ++copy_serial; }
++
+             copy_budget=1024;
+             try {
+                 slot.result=pin_term(x.result,s,128);
+@@ -2382,6 +2494,8 @@
+                 ++promotions;
+             } catch (PinFailure&) {
+                 terms.bottom=term_mark; levels.bottom=level_mark; saved_args.resize(mark);
++                // A memo entry may refer to a node in the rolled-back suffix.
++                if (!++copy_serial) { copies={}; ++copy_serial; }
+             }
+         }
+         arguments.resize(s.arguments);
+@@ -2406,7 +2520,7 @@
+             key=(key*16777619u)^arg;
+         }
+         ++stable_calls;
+-        Id index=(key*2246822519u)>>14;
++        Id index=(key*2246822519u)>>10;
+         auto& slot=published[index];
+         if (!slot.epoch || slot.key!=k) {
+             slot={k,epoch};
