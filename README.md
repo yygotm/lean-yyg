@@ -39,6 +39,10 @@ python3 bench_fragment.py ./scopecheck --shared
 make -B -j1 CPPFLAGS=-DSCOPECHECK_GMP LDLIBS='-lgmpxx -lgmp'
 ```
 
+Arena向けの起動方法は `sh run-arena.sh "$IN"`。通常の検査が保留を返す場合は、適用と代入を反復処理する設定で再検査する。再検査にも、型と規則を照合する同じチェッカーを使う。`SCOPECHECK_BINARY` には別の場所に置いたGMP対応バイナリを指定できる。
+
+この起動経路を公式小規模493件で検証し、正例244件受理・14件保留、反例156件拒否・79件保留、誤判定・エラー・時間切れ0件だった。従来の受理と拒否は全件維持した。再検査で正例 `folded-constant-first`、`folded-constant-last`、`unroll-versus-evaluate` を受理し、反例 `bvar-index-overflow` を拒否した。最後の反例は固定Leanも拒否した。ログは `profile/arena-entrypoint/corpus.json`。
+
 固定Mathlibを完走した検査には以下のオプションを使った。入力はMathlib `59eeb892afd065d2c2235b764388c2ea2f47e00b` をLean `v4.38.0-rc1` とlean4export `3.2.0` で輸出したファイルで、SHA-256は `69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290`。[公式Mathlibの入力定義](https://github.com/leanprover/lean-kernel-arena/blob/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/tests/mathlib.yaml)
 
 ```sh
@@ -690,6 +694,8 @@ con-lecheの公式SHA-256は `18657ec210a349c4d817057beba0a827c10dcb23c500e79787
 
 同じcon-leche依存閉包（SHA-256 `0f055ebd9fd7dc9c1a02c619a4ad38b33f8a87eb24c86b7e11c3241e55ecb4c7`）の診断用再プレイを64M workで行うと、停止宣言の検査は一括βと逐次βの両方で受理した。一括βでは一括代入23,673,947 work、WHNF 5,297,357 work、ι簡約3,249,587 workだった。検証済みリカーサの選ばれた枝だけを開く試作や、束縛環境を保持する有限Bool評価器も比較した。いずれも通常構成でのcon-leche全体受理は未確認。ログは `profile/window-diagnostics-clean/`、`profile/checked-minor-beta/`、`profile/closed-boolean-vm-port/`。
 
+Navier–Stokes/Eulerの入力は `f9e8bc5b38b6e212696e8a30e3e91517af887bbd` とLean `v4.34.0-rc2` に固定した。単一コア・アイドル優先度の継続ビルドは2027/1/1 00:39 JSTまでに `Euler.LpSmoothJetField` を生成した。公式輸出の起点 `NavierStokes.Arena` は未生成で、公式SHA-256の照合とScopecheckの判定は未実施。中間の `.olean` とログは外付けSSDの `profile/arena-extra-cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/` に保存した。[公式Navier–Stokes/Eulerテスト](https://arena.lean-lang.org/test/navier-stokes-euler/)
+
 ### 全体の失敗試行と代表入力
 
 固定Mathlibの全820,355宣言を受理した計測で、宣言単位のCPU時間と試行結果を同時に記録した。全体CPU 983.62秒、壁時計983.70秒、最大RSS 2,512,744 KiB。型検査試行の内訳は受理545.60秒、失敗416.82秒（43.3%）。失敗のうち作業量上限330.45秒、深さ上限40.27秒、型変換の未決46.10秒。CPU 8・15 GiBでの診断用計測。ログは `profile/heavy-declaration-windows/mathlib.*`。
@@ -722,13 +728,15 @@ con-lecheの公式SHA-256は `18657ec210a349c4d817057beba0a827c10dcb23c500e79787
 
 代入対象に実際に現れる自由変数だけを再利用キーに含める試作も、同一バイナリ・Linux CPU 8・15 GiBの枠で各構成2回ずつ比較した。70–80百万行の代表はCPU中央値44.75秒から45.67秒、80–90百万行の代表は21.87秒から21.34秒。全試行で受理した。前者では105,921回の再利用があっても遅くなったため、採用を見送った。ログは `profile/sparse-batch-substitution/`。
 
-`--early-typed-proofs --typed-spine-proofs` を併用した構成も四区間の代表を受理した。20–30百万行の代表では、各2回のCPU中央値が27.50秒から22.62秒。正負493件すべてで基準版と同じ判定を返し、固定Leanで確認した独立51件は26件受理・7件拒否・18件保留で基準版と一致した。固定Mathlib全体もCPU 1,133.91秒、壁時計1,134.04秒、最大RSS 2,506,760 KiBで受理した。全体はLinux CPU 10の15 GiB枠。ログは `profile/heavy-declaration-windows/typed-proof-bench/` と `profile/window-diagnostics-clean/`。
+`--early-typed-proofs --typed-spine-proofs` を併用した構成も四区間の代表を受理した。20–30百万行の代表では、各2回のCPU中央値が27.50秒から22.62秒。正負493件すべてで基準版と同じ判定を返し、固定Leanで確認した独立51件は26件受理・7件拒否・18件保留で基準版と一致した。全体では、同一バイナリ・Linux CPU 10・15 GiB枠で、両フラグを外したCPU 1,092.81秒から1,133.91秒へ3.8%増えた。両構成で固定Mathlib全体を受理した。最大RSSは基準2,506,088 KiB、併用2,506,760 KiB。通常の検査構成への採用は見送った。ログは `profile/heavy-declaration-windows/typed-proof-bench/` と `profile/window-diagnostics-clean/`。
 
 参考として、既存の `--iterative-application` を小規模パックの検査開始から有効にした構成は、正例244件受理・14件保留、反例155件拒否・80件保留、誤判定・時間切れ0件だった。追加受理は `folded-constant-first`、`folded-constant-last`、`unroll-versus-evaluate`。この構成の全Mathlib計測は未実施。ログは `profile/iterative-application-suite/corpus.json`。
 
 ### コンパイラのプロファイル誘導最適化
 
 GCC 15.2で `-fprofile-generate` と `-fprofile-use` を使い、Scopecheck自身の独立検証用に生成した51入力から分岐と呼び出しの頻度を取得した。公式Arena入力は学習に使っていない。カーネルのコードと検査オプションは基準版と共通。Linux CPU 8の15 GiB枠で各2回交互に検査したCPU中央値は、70–80百万行の代表で45.72秒から39.50秒、80–90百万行の代表で21.77秒から19.25秒。いずれも全試行で受理した。
+
+再現する場合は `verify_kernel_probes.py` で独立入力を生成する。GMP対応ビルドに `-fprofile-generate=/absolute/path/to/gcda` を加え、その入力を検査させる。次に同じ出力パスを使い、そのフラグを `-fprofile-use=/absolute/path/to/gcda -Werror=missing-profile -fprofile-correction` に置き換えて再ビルドする。計測したバイナリのSHA-256は `9bc037297a737c0b08ce90265bfcf7773a5831b19eb3acc686d95089a4fbb93b`。
 
 固定Mathlib先頭461,789行（SHA-256 `863143e506fe8b1c1ddca997fb28daac008b808dff2ac90a867cd3628ec5c2c8`）では、Callgrindの命令参照数が4,327,265,545から3,427,386,217に減った（20.8%減）。両方とも受理した。これは同じ短い入力を使う計測器上での比較で、Arenaが記録する全体命令数とは別の値。ログは `profile/independent-profile-compiler/`。
 
