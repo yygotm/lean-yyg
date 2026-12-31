@@ -1,4 +1,5 @@
 #include "literals.hpp"
+#include "app_fields.hpp"
 
 #include <chrono>
 #include <cstring>
@@ -908,8 +909,16 @@ private:
         // and whitespace layouts are processed by the JSON tape.
         Id id, a, b;
         if (take(tail, R"({"app":{"arg":)")) {
-            if (!natural(tail, b) || !take(tail, R"(,"fn":)") || !natural(tail, a) ||
-                !take(tail, R"(},"ie":)") || !natural(tail, id) || tail != "}") return false;
+#if defined(SCOPECHECK_SIMD_READER)
+#if !defined(__SSSE3__)
+#error "SCOPECHECK_SIMD_READER requires SSSE3 (-mssse3)"
+#endif
+            if (!app_fields(tail, b, a, id))
+#endif
+            {
+                if (!natural(tail, b) || !take(tail, R"(,"fn":)") || !natural(tail, a) ||
+                    !take(tail, R"(},"ie":)") || !natural(tail, id) || tail != "}") return false;
+            }
             next(id, kernel.terms.size());
             index(a, kernel.terms.size(), "unknown function index");
             index(b, kernel.terms.size(), "unknown argument index");
