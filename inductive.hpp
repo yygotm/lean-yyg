@@ -610,7 +610,7 @@ inline void Kernel::check_inductive_once(std::vector<Inductive> groups, std::vec
                                                           std::move(member.rules)});
     }
     if (declared == 1 && group.indices == 0 && !group.impredicative)
-        containers.emplace(type.name, Container{group.parameters, std::move(groups.front().constructors)});
+        containers.emplace(type.name, Container{group.parameters, std::move(groups.front().constructors), always_data});
 }
 
 inline bool Kernel::eta_structure(Id a, Id b, Id type, unsigned depth) {
@@ -1129,6 +1129,8 @@ inline Id Kernel::open_batch_term(Id id, std::span<const Id> values, Id cutoff, 
 
 inline Id Kernel::open_batch_uncached(Id id, std::span<const Id> values, Id cutoff, unsigned depth) {
     auto e = terms[id];
+    if (iterative_substitution && depth >= max_depth / 2)
+        return rewrite_deep<Work::BatchSubstitute>(id, 0, cutoff, depth, values);
     step(depth, Work::BatchSubstitute);
     switch (e.op) {
     case Op::Bound:

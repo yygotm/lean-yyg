@@ -162,6 +162,7 @@ def main():
     fixtures["compilerGroup-changed"] = ([*prefix, {"def": dict(renamed, value=alias["type"])}], 1, "")
     unknown_name = max(group_names.values()) + 1
     fixtures["compilerGroup-undefined-name"] = ([*prefix, {"def": dict(renamed, all=[unknown_name])}], 1, "")
+    fixtures["constructor-proof-irrelevance"] = (export("NestedConversionProbes", "differentProofConstructors"), 0, "")
     for case, module, valid, in_mathlib in (
         ("addPow", "RealConversionProbes", "addPowValid", True),
         ("instance", "RealConversionProbes", "instanceValid", True),
@@ -174,6 +175,7 @@ def main():
         ("natSubStep", "IntegerConversionProbes", "natSubStepValid", False),
         ("pairRoseEta", "NestedConversionProbes", "pairRoseEtaValid", False),
         ("directRecursor", "NestedConversionProbes", "directRecursorValid", False),
+        ("constructorTag", "NestedConversionProbes", "constructorTagValid", False),
         ("emptyBytes", "LiteralProjectionProbes", "emptyBytesValid", False),
         ("utf8Bytes", "LiteralProjectionProbes", "utf8BytesValid", False),
         ("tagged", "UniverseLevelProbes", "taggedValid", False),
@@ -182,8 +184,10 @@ def main():
         records = export(module, valid, changed, in_mathlib=in_mathlib)
         axiom = export_names(records)["ScopecheckProbe." + changed]
         fixtures[case + "-valid"] = ([row for row in records if row.get("axiom", {}).get("name") != axiom], 0, "")
+        reason = ("disjoint constructors in equality types"
+                  if case == "constructorTag" and "--reject-disjoint-constructors" in args.checker_arg else "")
         fixtures[case + "-changed"] = (mutate_theorem(records, "ScopecheckProbe." + valid,
-                                                      "ScopecheckProbe." + changed), 1, "")
+                                                      "ScopecheckProbe." + changed), 1, reason)
 
     results = {}
     passed = True

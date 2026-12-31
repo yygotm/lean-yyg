@@ -49,7 +49,8 @@ make -B -j1 CPPFLAGS=-DSCOPECHECK_GMP LDLIBS='-lgmpxx -lgmp'
   --project-before-beta --cache-eta-context-failures --early-proof-comparison \
   --bounded-spine-search --share-comparison-binders --bidirectional-binders \
   --proof-aware-k --retry-extended-lazy-delta --guard-level-cases \
-  --prefer-proof-conversion --close-cache --scoped-retry-work=24000000 path/to/mathlib.ndjson
+  --prefer-proof-conversion --close-cache --scoped-retry-work=24000000 \
+  --track-eta-dependencies --stable-eta-contexts path/to/mathlib.ndjson
 ```
 
 ## 2026-12-31 11:20 までの検証
@@ -650,6 +651,16 @@ make -B -j1 CPPFLAGS=-DSCOPECHECK_RUST_UNIVERSES \
 CPUとworkは各実行の累積ログから区間の両端を差し引いた。50–60百万行では、一時式の再利用も2.97億回から23.27億回に増えた。再利用が増えた区間でも、一括代入が同じ部分を訪れる費用が残る。ログは `profile/whole-work-profile-cpu8/`。
 
 固定Mathlibの先頭8,441,206行（SHA-256 `a06c2dc0b653216a07236946a1b3516b2b1df5f30d930fcdd081706008b1f5df`）では、入力式を構造で照合する試作が重複を1件も検出せず、CPU中央値は25.86秒から28.33秒だった。閉じた入力式の変換成功を宣言間で保存する別の試作は、Algebra.Smoothの依存閉包で1,441回再利用したが、独立した2回ずつのCPU中央値は7.44秒から7.26秒だった。どちらもソースを実験用に保存した。ログは `profile/alias-input-expressions/` と `profile/closed-equality-results/`。
+
+宇宙式の構造を宣言間で共有して比較結果を再利用する試作は、CPU 2・15 GiB・ETA追跡あり・進捗計測ありの同一バイナリで比較した。両方がMathlib全体を受理し、基準CPU 892.80秒・最大RSS 2,506,080 KiB、キャッシュありCPU 899.27秒・最大RSS 2,512,648 KiBだった。70–80百万行の比較workは69,475,520から6,368,177に減ったが、全体CPUは0.7%増えた。ソースを実験用に保存した。ログは `profile/shared-universe-comparisons/mathlib{,-baseline}.*`。
+
+### 局所環境付きの型検査とCSLib
+
+`--retry-scoped-input-typing` は宣言の検査が深さ上限に達したとき、適用とラムダを明示的なスタックでたどる。束縛した局所変数を環境に保存し、適用先の型が引数に依存する場合にだけ引数を代入する。検査済みの結果は式・環境・期待型の完全一致で同じ試行中に共有する。再試行の予算は既存設定と25万workの小さい方。公式正例 `app-lam` は深さ上限による保留から受理に変わり、CPU 0.06秒・壁時計0.06秒・最大RSS 87,148 KiBだった。固定Leanも受理した。19,998個の式をたどった位置の変数をスコープ外に変えた反例は、両方が拒否した。
+
+`--reject-disjoint-constructors` は、等式の対応する値が検査済みのデータ型の異なるコンストラクタまで縮約できた場合に拒否する。両コンストラクタの引数の数と、結果の宇宙が常に正であることを確認する。公式反例 `forged-bool-swapped-beq-false` は保留から拒否に変わった。固定Leanとの独立プローブ51件では正例26件受理、反例7件拒否・18件保留、誤判定0件。異なる証明コンストラクタを証明無関係性で等しいとする独立正例も受理した。ログは `profile/lexical-input-final/`。
+
+CSLib `8279282593a9c0903f6632ff173309b06808747f` は公式と同じSHA-256 `03c6643aae0ba149177f915b34af6e0b2acfbd8c2e0df77b2259b10a56f889ce` に一致した。Scopecheckは全48,102,808行・476,170宣言を受理した。Linux CPU 8のCPU時間288.30秒、壁時計288.34秒、最大RSS 1,382,188 KiB。ログは `profile/arena-extra-cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/cslib-check.*`。[公式CSLib入力](https://github.com/leanprover/lean-kernel-arena/blob/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/tests/cslib.yaml)
 
 ### 同一ArenaデプロイでのMathlib全体
 

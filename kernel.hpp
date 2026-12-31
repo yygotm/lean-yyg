@@ -242,6 +242,10 @@ public:
     bool partial_recursor_eta = false;
     bool eta_function_results = false;
     bool iterative_open = false;
+    bool iterative_substitution = false;
+    bool scoped_input_typing = false;
+    bool retry_scoped_input_typing = false;
+    bool reject_disjoint_constructors = false;
     bool iterative_whnf_spines = false;
     bool resume_deep_comparisons = false;
     bool long_nat_chains = false;
@@ -336,6 +340,9 @@ public:
 
     void check(Decl declaration) {
         ensure_fresh(declaration.name);
+        Json::require(terms[declaration.type].loose == 0 &&
+                      (declaration.value == missing || terms[declaration.value].loose == 0),
+                      "unbound de Bruijn index in a declaration");
         if (!prefer_proof_conversion || (recursive_proof_types && eta_proof_fields) ||
             !check_preferred_proofs(declaration)) check_default_body(declaration);
         Id name = declaration.name;
@@ -386,6 +393,8 @@ private:
             bool retry_arithmetic = retry_held_arithmetic && hold_numeric_head && native_flags() &&
                                     (depth_limit || reason == "kernel work limit");
             bool retry_typing = retry_iterative_typing && depth_limit && (!iterative_application || !iterative_binders);
+            if (retry_scoped_input_typing && depth_limit && !scoped_input_typing &&
+                check_with_scoped_input_retry(declaration)) return;
             bool accepted = retry_arithmetic && (check_with_restricted_reduction(declaration, true, false, false) ||
                                                  check_with_restricted_reduction(declaration, true, true, false));
             if (!accepted && retry_typing)
@@ -402,6 +411,30 @@ private:
                 (depth_limit || (scoped_retry_budget && reason == "kernel work limit")))
                 accepted = check_with_scoped_whnf_retry(declaration);
             if (!accepted) throw;
+        }
+    }
+    bool check_with_scoped_input_retry(const Decl& declaration) {
+        struct RestoreTyping {
+            Kernel& kernel;
+            bool substitution;
+            unsigned budget;
+            ~RestoreTyping() {
+                kernel.scoped_input_typing = false;
+                kernel.iterative_substitution = substitution;
+                kernel.work_budget = budget;
+            }
+        } restore{*this, iterative_substitution, work_budget};
+        scoped_input_typing = true;
+        iterative_substitution = true;
+        work_budget = std::min(work_budget, 250'000u);
+        if (prefer_proof_conversion && check_preferred_proofs(declaration)) return true;
+        try {
+            check_with_beta_retry(declaration);
+            return true;
+        } catch (const Decline&) {
+            return false;
+        } catch (const Invalid&) {
+            return false;
         }
     }
     bool check_with_scoped_whnf_retry(const Decl& declaration) {
@@ -1289,6 +1322,7 @@ private:
     struct Container {
         Id parameters;
         std::vector<Constructor> constructors;
+        bool always_data;
     };
     std::unordered_map<Id, Container> containers;
     bool nat_certified = false;
@@ -1562,6 +1596,8 @@ private:
     Id lift(Id id, Id cutoff, Id amount, unsigned depth) {
         auto e = terms[id];
         if (amount == 0 || skips(e, cutoff)) return id;
+        if (iterative_substitution && depth >= max_depth / 2)
+            return rewrite_deep<Work::Lift>(id, amount, cutoff, depth);
         step(depth, Work::Lift);
         switch (e.op) {
         case Op::Bound:
@@ -1623,7 +1659,8 @@ private:
         return result;
     }
     Id open_uncached(Id id, Id replacement, Id cutoff, unsigned depth) {
-        if (iterative_open && depth >= max_depth / 2) return open_iterative(id, replacement, cutoff, depth);
+        if ((iterative_open || iterative_substitution) && depth >= max_depth / 2)
+            return rewrite_deep<Work::Open>(id, replacement, cutoff, depth);
         auto e = terms[id];
         step(depth, Work::Open);
         switch (e.op) {
@@ -1640,7 +1677,10 @@ private:
         default: return id;
         }
     }
-    Id open_iterative(Id id, Id replacement, Id cutoff, unsigned depth) {
+    // Keep the syntactic binder depth in the worklist. Only recursive kernel
+    // calls consume call depth; each explicit visit still consumes fuel.
+    template<Work operation>
+    Id rewrite_deep(Id id, Id operand, Id cutoff, unsigned depth, std::span<const Id> values = {}) {
         struct Visit {
             Id term, cutoff;
             bool rebuild = false;
@@ -1650,8 +1690,13 @@ private:
         auto key = [](Id term, Id inner_cutoff) {
             return (static_cast<uint64_t>(term) << 32) | inner_cutoff;
         };
+        auto can_skip = [&](Id term, Id inner_cutoff) {
+            if constexpr (operation == Work::Close)
+                if (frontier_of(term) > terms[operand].a) return false;
+            return skips(terms[term], inner_cutoff);
+        };
         auto resolved = [&](Id term, Id inner_cutoff) {
-            if (skips(terms[term], inner_cutoff)) return term;
+            if (can_skip(term, inner_cutoff)) return term;
             auto found = results.find(key(term, inner_cutoff));
             return found == results.end() ? missing : found->second;
         };
@@ -1663,10 +1708,30 @@ private:
             Id c = visit.cutoff;
             uint64_t slot = key(visit.term, c);
             if (!visit.rebuild) {
-                step(depth, Work::Open);
+                step(depth, operation);
+                if constexpr (operation == Work::Close) {
+                    if (visit.term == operand) {
+                        results.emplace(slot, make(Op::Bound, c));
+                        continue;
+                    }
+                }
                 if (e.op == Op::Bound) {
-                    Id value = e.a < c ? visit.term : e.a == c ? lift(replacement, 0, c, depth + 1) :
-                                                                    make(Op::Bound, e.a - 1);
+                    Id value = visit.term;
+                    if (e.a >= c) {
+                        if constexpr (operation == Work::Open) {
+                            value = e.a == c ? lift(operand, 0, c, depth + 1) : make(Op::Bound, e.a - 1);
+                        } else if constexpr (operation == Work::BatchSubstitute) {
+                            Id offset = e.a - c;
+                            value = offset < values.size() ?
+                                lift(values[values.size() - 1 - offset], 0, c, depth + 1) :
+                                make(Op::Bound, e.a - static_cast<Id>(values.size()));
+                        } else if constexpr (operation == Work::Close) {
+                            value = make(Op::Bound, e.a + 1);
+                        } else if constexpr (operation == Work::Lift) {
+                            if (e.a >= missing - operand) throw Decline("shifted bound index exceeds the representation");
+                            value = make(Op::Bound, e.a + operand);
+                        }
+                    }
                     results.emplace(slot, value);
                     continue;
                 }
@@ -1697,7 +1762,7 @@ private:
                 result = rebuild(visit.term, resolved(e.a, c), resolved(e.b, c), resolved(e.c, c + 1));
                 break;
             case Op::Proj:
-                result = make(Op::Proj, e.a, e.b, resolved(e.c, c));
+                result = rebuild(visit.term, e.a, e.b, resolved(e.c, c));
                 break;
             default: break;
             }
@@ -1727,6 +1792,8 @@ private:
     }
     Id close_uncached(Id id, Id variable, Id cutoff, unsigned depth) {
         auto e = terms[id];
+        if (iterative_substitution && depth >= max_depth / 2)
+            return rewrite_deep<Work::Close>(id, variable, cutoff, depth);
         step(depth, Work::Close);
         switch (e.op) {
         case Op::Bound: return e.a < cutoff ? id : make(Op::Bound, e.a + 1);
@@ -2913,7 +2980,125 @@ private:
                (have_right && compare_views(left, unfolded_right)) ||
                (have_left && have_right && compare_views(unfolded_left, unfolded_right));
     }
+    Id open_telescope(Id expression, std::span<const Id> arguments, unsigned depth) {
+        const auto used = std::min<size_t>(terms[expression].loose, arguments.size());
+        if (used == 0) return expression;
+        return rewrite_deep<Work::BatchSubstitute>(expression, 0, 0, depth, arguments.last(used));
+    }
+    void check_scoped_input(Id term, Id expected, unsigned depth) {
+        enum class Stage : uint8_t { Start, Function, Argument, Lambda };
+        struct Scope { Id parent, local; };
+        struct Frame {
+            Id term, expected, scope;
+            Id binder = missing, body = missing;
+            Stage stage = Stage::Start;
+        };
+        struct Checked { Id term = missing, scope = 0, expected = 0, type = missing; };
+        std::vector<Scope> scopes{{0, missing}};
+        std::vector<Frame> pending{{term, expected, 0}};
+        std::vector<Checked> cache(1u << 14);
+        std::vector<Id> substitutions;
+        auto materialize = [&](Id expression, Id scope) {
+            if (scope == 0 || terms[expression].loose == 0) return expression;
+            substitutions.clear();
+            for (Id remaining = terms[expression].loose; scope && remaining; --remaining) {
+                substitutions.push_back(scopes[scope].local);
+                scope = scopes[scope].parent;
+            }
+            std::reverse(substitutions.begin(), substitutions.end());
+            return open_telescope(expression, substitutions, depth);
+        };
+        Id inferred = missing;
+        auto cache_slot = [&](const Frame& frame) -> Checked& {
+            Id hash = frame.term * 2654435761u ^ frame.scope * 2246822519u ^ frame.expected * 3266489917u;
+            return cache[hash >> 18];
+        };
+        auto finish = [&](Id type, bool checked = false) {
+            const auto frame = pending.back();
+            if (!checked && frame.expected != missing) check_types(type, frame.expected, depth + 1);
+            // The exact input, immutable lexical scope and expected type
+            // remain valid until this one declaration attempt ends.
+            cache_slot(frame) = {frame.term, frame.scope, frame.expected, type};
+            inferred = type;
+            pending.pop_back();
+        };
+        while (!pending.empty()) {
+            auto& frame = pending.back();
+            auto expression = terms[frame.term];
+            if (frame.stage == Stage::Function) {
+                auto pi = application_telescope(inferred, depth + 1);
+                frame.body = pi.b;
+                frame.stage = Stage::Argument;
+                pending.push_back({expression.b, pi.a, frame.scope});
+                continue;
+            }
+            if (frame.stage == Stage::Argument) {
+                Id type = frame.body;
+                if (terms[type].loose)
+                    type = open_at(OpenSite::Apply, type, materialize(expression.b, frame.scope), depth + 1);
+                finish(type);
+                continue;
+            }
+            if (frame.stage == Stage::Lambda) {
+                if (frame.expected == missing) {
+                    Id domain = locals[terms[frame.binder].a];
+                    Id body = close(inferred, frame.binder, 0, depth + 1);
+                    finish(make(Op::Pi, domain, body));
+                } else {
+                    finish(frame.expected, true);
+                }
+                continue;
+            }
+            if (expression.loose == 0) frame.scope = 0;
+            const auto& saved = cache_slot(frame);
+            if (saved.term == frame.term && saved.scope == frame.scope && saved.expected == frame.expected) {
+                inferred = saved.type;
+                pending.pop_back();
+                continue;
+            }
+            step(depth, Work::Infer);
+            if (expression.op == Op::App) {
+                frame.stage = Stage::Function;
+                pending.push_back({expression.a, missing, frame.scope});
+                continue;
+            }
+            if (expression.op == Op::Lam) {
+                Id domain = materialize(expression.a, frame.scope);
+                sort_of(domain, depth + 1);
+                Id body = missing;
+                if (frame.expected != missing) {
+                    auto pi = terms[whnf(frame.expected, depth + 1, true)];
+                    if (pi.op != Op::Pi) {
+                        finish(infer(materialize(frame.term, frame.scope), depth + 1));
+                        continue;
+                    }
+                    check_types(domain, pi.a, depth + 1);
+                    domain = pi.a;
+                    body = pi.b;
+                }
+                Id variable = local(domain);
+                Id scope = static_cast<Id>(scopes.size());
+                scopes.push_back({frame.scope, variable});
+                frame.binder = variable;
+                frame.stage = Stage::Lambda;
+                Id body_type = body == missing ? missing : open_at(OpenSite::Binder, body, variable, depth + 1);
+                pending.push_back({expression.b, body_type, scope});
+                continue;
+            }
+            finish(infer(materialize(frame.term, frame.scope), depth + 1));
+        }
+    }
     void check_type(Id term, Id expected, unsigned depth) {
+        if (scoped_input_typing && !in_deferred_body &&
+            (terms[term].op == Op::Lam || terms[term].op == Op::App)) {
+            scoped_input_typing = false;
+            struct RestoreScopedTyping {
+                bool& enabled;
+                ~RestoreScopedTyping() { enabled = true; }
+            } restore{scoped_input_typing};
+            check_scoped_input(term, expected, depth);
+            return;
+        }
         while (bidirectional_binders && terms[term].op == Op::Lam) {
             auto lambda = terms[term];
             auto function = terms[whnf(expected, depth + 1, true)];
@@ -2960,6 +3145,9 @@ private:
         }
         if (eq_certified && (nat_certified || bool_certified) && a.op == Op::App && b.op == Op::App)
             Json::require(!different_primitive_equalities(a, b, depth + 1), "different primitive values in equality types");
+        if (eq_certified && reject_disjoint_constructors && a.op == Op::App && b.op == Op::App)
+            Json::require(!different_constructor_equalities(normalized_actual, normalized_expected, depth + 1),
+                          "disjoint constructors in equality types");
         throw Decline("conversion outside the implemented rules");
     }
     void record_first_difference(Id left, Id right) {
@@ -3049,6 +3237,44 @@ private:
             return is_natural(x.op) && is_natural(y.op) && !natural_equal(x, y);
         };
         return different(terms[a.a].b, terms[b.a].b) || different(a.b, b.b);
+    }
+    bool different_constructor_equalities(Id a, Id b, unsigned depth) {
+        std::array<Id, 3> left, right;
+        if (!equality_spine(a, left) || !equality_spine(b, right)) return false;
+        auto domain_family = [&](Id domain) {
+            Id type = whnf(domain, depth + 1, true);
+            auto head = terms[terms[type].op == Op::App ? terms[type].c : type];
+            return head.op == Op::Const ? head.a : missing;
+        };
+        Id family = domain_family(left[0]);
+        auto container = containers.find(family);
+        if (container == containers.end() || !container->second.always_data ||
+            container->second.constructors.size() < 2 || family != domain_family(right[0])) return false;
+        auto constructor = [&](Id expression) {
+            expression = whnf(expression, depth + 1, true);
+            Id arity = 0;
+            while (terms[expression].op == Op::App) {
+                step(depth, Work::Defeq);
+                expression = terms[expression].a;
+                ++arity;
+            }
+            auto head = terms[expression];
+            if (head.op != Op::Const) return missing;
+            for (const auto& ctor : container->second.constructors)
+                if (head.a == ctor.decl.name && arity == container->second.parameters + ctor.fields)
+                    return head.a;
+            return missing;
+        };
+        auto different = [&](Id left, Id right) {
+            if (left == right) return false;
+            Id x = constructor(left);
+            if (x == missing) return false;
+            Id y = constructor(right);
+            return y != missing && x != y;
+        };
+        // Distinct fully applied constructors of a checked data family cannot
+        // become definitionally equal. Never use this test for proofs.
+        return different(left[1], right[1]) || different(left[2], right[2]);
     }
     std::string describe(Id id, unsigned& budget) const {
         if (!budget) return "...";

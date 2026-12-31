@@ -55,4 +55,17 @@ noncomputable def chooseLeft (tree : ChoiceTree) : Nat :=
 theorem directRecursorValid : chooseLeft (.fork (.leaf 7) (.leaf 13)) = 7 := rfl
 axiom directRecursorChanged : chooseLeft (.fork (.leaf 7) (.leaf 13)) = 13
 
+inductive ConstructorTag (α : Type) where
+  | left (value : α)
+  | right (value : α)
+
+theorem constructorTagValid (n : Nat) : ConstructorTag.left n = ConstructorTag.left n := rfl
+axiom constructorTagChanged (n : Nat) : ConstructorTag.left n = ConstructorTag.right n
+
+inductive ProofConstructor : Prop where
+  | left
+  | right
+
+theorem differentProofConstructors : ProofConstructor.left = ProofConstructor.right := rfl
+
 end ScopecheckProbe
