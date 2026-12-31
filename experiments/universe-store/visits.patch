@@ -1,0 +1,227 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -72,71 +72,46 @@
+ };
+ static_assert(sizeof(Expr) == 16);
+
+-#ifdef SCOPECHECK_NODE_PROFILE
+-// Diagnostic only. Compare the same physical keys as the temporary cache
+-// within one attempt. No renumbering, merging or reuse across attempts.
+-struct ProfiledTerms : std::vector<Expr> {
++// Diagnostic only. Track newly allocated scratch nodes until rollback.
++struct Visits {
+     enum Role { Other, Substitute, Inspect };
+     Role role = Other;
++    unsigned site = 0;
+     struct Scope {
+-        ProfiledTerms& table;
++        Visits& table;
+         Role saved;
+-        Scope(ProfiledTerms& t, Role r) : table(t), saved(t.role) { table.role = r; }
++        Scope(Visits& t, Role r) : table(t), saved(t.role) { table.role = r; }
+         ~Scope() { table.role = saved; }
+     };
+-    struct Hash {
+-        size_t operator()(const std::array<Id, 4>& key) const {
+-            size_t hash = 0;
+-            for (Id v : key) hash = (hash ^ v) * 1099511628211ull;
+-            return hash;
+-        }
++    struct Source {
++        Visits& table;
++        unsigned saved;
++        Source(Visits& t, unsigned s) : table(t), saved(t.site) { table.site = s; }
++        ~Source() { table.site = saved; }
+     };
+-    struct Totals {
+-        uint64_t created = 0, distinct = 0, substituted = 0, inspected = 0;
+-        void print(uint64_t line) const {
+-            std::cerr << "node_profile line=" << line << " created=" << created
+-                      << " distinct=" << distinct << " substituted=" << substituted
+-                      << " inspected=" << inspected << '\n';
+-        }
+-    } total;
+-    uint64_t input_line = 0;
+     size_t base = 0;
+     mutable std::vector<unsigned char> origin;
+-    void start() {
+-        base = size();
+-        origin.clear();
+-    }
++    std::array<std::array<uint64_t,4>,12> seen{};
++    void start(size_t n) { base=n; origin.clear(); }
+     void touch(size_t id) const {
+-        if (role == Inspect && id >= base && id - base < origin.size() && origin[id - base])
+-            origin[id - base] = 2;
++        auto offset = id-base;
++        if (offset < origin.size() && origin[offset] && role!=Other)
++            origin[offset] |= role==Inspect ? 32 : 16;
+     }
+-    const Expr& operator[](size_t id) const { touch(id); return std::vector<Expr>::operator[](id); }
+-    Expr& operator[](size_t id) { touch(id); return std::vector<Expr>::operator[](id); }
+-    void finish() {
+-        std::unordered_set<std::array<Id, 4>, Hash> keys;
+-        Totals attempt;
+-        for (size_t i = 0; i < origin.size(); ++i) {
+-            const auto& e = at(base + i);
+-            if (e.op == Op::Local) continue;
+-            keys.insert({static_cast<Id>(e.op), e.a, e.b, e.c});
+-            ++attempt.created;
+-            attempt.substituted += origin[i] != 0;
+-            attempt.inspected += origin[i] == 2;
+-        }
+-        attempt.distinct = keys.size();
+-        total.created += attempt.created;
+-        total.distinct += attempt.distinct;
+-        total.substituted += attempt.substituted;
+-        total.inspected += attempt.inspected;
+-        if (attempt.created >= 100000) attempt.print(input_line);
++    void done() {
++        for (auto code:origin) if (code) ++seen[code&15][code>>4];
+         origin.clear();
+     }
++    void print() const {
++        const char* names[]={"other","apply","checked","binder","conversion","reduction",
++                            "universe","iota","beta","prefix","telescope","other-subst"};
++        for(unsigned i=1;i<seen.size();++i) {
++            auto c=seen[i];
++            std::cerr<<"visit "<<names[i]<<" "<<c[0]<<" "<<c[1]<<" "<<c[2]<<" "<<c[3]<<"\n";
++        }
++    }
+ };
+-#define SCOPE_TERM_ROLE(role) ProfiledTerms::Scope profile_scope(terms, ProfiledTerms::role)
+-#else
+-#define SCOPE_TERM_ROLE(role) ((void)0)
+-#endif
+-
++#define SCOPE_TERM_ROLE(role) Visits::Scope profile_scope(terms, Visits::role)
+ enum class DeclKind { Axiom, Def, Thm, Opaque };
+ enum class ReducibilityHint : uint8_t { Opaque, Regular, Abbreviation };
+ enum class QuotKind : Id { Type, Mk, Lift, Ind };
+@@ -198,7 +173,7 @@
+
+ // Experimental Linux-only store. Reserve virtual space, commit only pages used.
+ // The input and scratch stack grow up, published pure substitutions grow down.
+-template<class T, Id end, Id quota> struct DualArena {
++template<class T, Id end, Id quota> struct DualArena : Visits {
+     static_assert(std::is_trivially_destructible_v<T>);
+     static constexpr Id limit = end - quota;
+     std::allocator<T> alloc;
+@@ -213,8 +188,8 @@
+     }
+     ~DualArena() { alloc.deallocate(data_, end); }
+     size_t size() const { return count; }
+-    T& operator[](size_t i) { return data_[i]; }
+-    const T& operator[](size_t i) const { return data_[i]; }
++    T& operator[](size_t i) { touch(i); return data_[i]; }
++    const T& operator[](size_t i) const { touch(i); return data_[i]; }
+     void resize(size_t n) { if (n > count) throw Decline("unexpected arena growth"); count = n; }
+     template<class... A> void emplace_back(A... args) {
+         if (count == limit) throw Decline("trial input arena limit");
+@@ -1165,6 +1140,7 @@
+         return id;
+     }
+     void finish() const {
++        terms.print();
+         std::cerr<<"groups="<<prefix_groups<<" trial calls="<<root_calls<<" stable="<<stable_calls<<" hits="<<root_hits<<" work="<<root_saved<<" promotions="<<promotions<<" terms="<<((1u<<28)-terms.bottom)<<" levels="<<((1u<<24)-levels.bottom)<<" args="<<persistent_args<<"\n";
+         if (quot_count != 0 && quot_count != quot_names.size()) throw Decline("incomplete quotient package");
+     }
+@@ -1227,9 +1203,7 @@
+     }
+     Scratch begin_declaration(const std::vector<Id>& params) {
+         set_params(params);
+-#ifdef SCOPECHECK_NODE_PROFILE
+-        terms.start();
+-#endif
++        terms.start(terms.size());
+         source_terms = terms.size();
+         extend_indices();
+         in_declaration = true;
+@@ -1237,9 +1211,7 @@
+         return scratch_sizes();
+     }
+     void end_declaration(Scratch saved) {
+-#ifdef SCOPECHECK_NODE_PROFILE
+-        terms.finish();
+-#endif
++        terms.done();
+         pending.clear();
+         testing_body=false;
+         deferred_whnf_results.clear();
+@@ -1632,9 +1604,7 @@
+         if (terms.size() >= missing) throw Decline("expression table limit");
+         auto id = static_cast<Id>(terms.size());
+         terms.emplace_back(op, loose, poly, a, b, c);
+-#ifdef SCOPECHECK_NODE_PROFILE
+-        if (in_declaration) terms.origin.push_back(profile_scope.saved == ProfiledTerms::Substitute);
+-#endif
++        if (in_declaration) terms.origin.push_back(profile_scope.saved == Visits::Substitute ? (terms.site ? terms.site : 11) : 0);
+         if (slot) *slot = {epoch, id};
+         if (in_declaration) {
+             if (measure_steps) ++measured_temporary_nodes;
+@@ -2174,6 +2144,7 @@
+     // Opening eliminates one binder. Closing inserts one and captures only the
+     // fresh local made at that binder's entry.
+     Id open_at(OpenSite site, Id id, Id replacement, unsigned depth, Id application = missing) {
++        Visits::Source visit_site(terms,1+static_cast<unsigned>(site));
+         if (!measure_open_sites) return open(id, replacement, 0, depth);
+         constexpr auto work = static_cast<size_t>(Work::Open);
+         uint64_t before = measured_steps[work];
+@@ -2546,6 +2517,7 @@
+
+     template<bool root=true>
+     Id instantiate(Id id, const std::vector<Id>& params, Id start, unsigned depth) {
++        Visits::Source visit_site(terms,6);
+         SCOPE_TERM_ROLE(Substitute);
+         if (params.empty()) return id;
+         if (!specialize_universes) return instantiate_uncached(id, params, start, depth);
+@@ -2972,6 +2944,7 @@
+     };
+     uint64_t prefix_groups = 0;
+     Id finish_prefix(Id original, Id body, BetaPrefix& p, unsigned depth, bool delta, bool hold) {
++        Visits::Source visit_site(terms,9);
+         if (p.count > 1) ++prefix_groups;
+         const auto args = std::span(p.values).first(p.count);
+         p.count = 0;
+@@ -3087,6 +3060,7 @@
+                         if (profiling) ++profiling->beta;
+                         p.values[p.count++] = e.b;
+                         ++prefix_groups;
++                        Visits::Source visit_site(terms,9);
+                         Id reduced = open_many(terms[head].b, std::span(p.values).first(p.count), depth + 1);
+                         if (cancel_whnf) return interrupted_whnf(id);
+                         id = reduced;
+@@ -4353,6 +4327,7 @@
+         return open_at(OpenSite::Apply, fn_type.b, arg, depth);
+     }
+     Id infer_application_telescope(Id id, unsigned depth) {
++        Visits::Source visit_site(terms,10);
+         std::array<Id, 24> spine;
+         size_t count = 0;
+         Id head = id;
+@@ -4452,6 +4427,7 @@
+         return binder_op(e.op) && binder_op(terms[e.op == Op::Let ? e.c : e.b].op);
+     }
+     Id open_sequence(Id id, std::span<const Id> values, OpenSite site, unsigned depth) {
++        Visits::Source visit_site(terms,1+static_cast<unsigned>(site));
+         // The innermost binder is the last entry. Ignore outer bindings
+         // beyond the highest index occurring free in this particular term.
+         size_t keep = std::min<size_t>(values.size(), terms[id].loose);
+--- a/inductive.hpp
++++ b/inductive.hpp
+@@ -801,6 +801,7 @@
+ }
+
+ inline Id Kernel::reduce_iota(Id fn, Id arg, unsigned depth, bool delta) {
++    Visits::Source visit_site(terms,7);
+     Id head = terms[fn].op == Op::App ? terms[fn].c : fn;
+     auto rec = terms[head];
+     if (rec.op != Op::Const) return missing;
+@@ -967,6 +968,7 @@
+ }
+
+ inline Id Kernel::reduce_beta_group(Id expression, unsigned depth, bool delta) {
++    Visits::Source visit_site(terms,8);
+     Id head = terms[expression].c;
+     auto term = terms[head];
+     const Decl* definition = nullptr;
