@@ -98,6 +98,7 @@ public:
     bool diagnose_typed_spine_proofs = false;
     bool diagnose_stable_eta_contexts = false;
     bool diagnose_conversion_matrix = false;
+    bool diagnose_on_decline = false;
     bool diagnose_eq_trace = false;
     bool diagnose_spine_levels = false;
     bool diagnose_structural_spine_levels = false;
@@ -118,6 +119,7 @@ public:
     bool diagnose_iterative_application = false;
     bool diagnose_iterative_binders = false;
     bool diagnose_iterative_open = false;
+    bool diagnose_resume_deep_comparisons = false;
     bool diagnose_long_nat_chains = false;
     bool diagnose_lazy_nat_successor = false;
     bool diagnose_deferred_whnf = false;
@@ -404,7 +406,20 @@ private:
             });
             throw DiagnosticComplete{};
         }
-        if (!load_only) check_kernel([&] { kernel.check(std::move(d)); });
+        if (load_only) return;
+        if (!diagnose_on_decline) {
+            check_kernel([&] { kernel.check(std::move(d)); });
+            return;
+        }
+        try {
+            check_kernel([&] { kernel.check(d); });
+        } catch (const Decline&) {
+            diagnose(d.name, [&](bool grouped) {
+                return kernel.replay(d, grouped, diagnose_proof_types, diagnose_proof_fields, diagnose_early_proofs,
+                                     diagnose_binary_inputs, diagnose_work);
+            });
+            throw;
+        }
     }
     template<class Run> void diagnose(Id name, Run run) {
         kernel.early_typed_proofs |= diagnose_early_typed_proofs;
@@ -431,6 +446,7 @@ private:
         kernel.iterative_application |= diagnose_iterative_application;
         kernel.iterative_binders |= diagnose_iterative_binders;
         kernel.iterative_open |= diagnose_iterative_open;
+        kernel.resume_deep_comparisons |= diagnose_resume_deep_comparisons;
         kernel.long_nat_chains |= diagnose_long_nat_chains;
         kernel.lazy_nat_successor |= diagnose_lazy_nat_successor;
         kernel.defer_closed_whnf |= diagnose_deferred_whnf;
@@ -813,6 +829,7 @@ int main(int argc, char* argv[]) {
         else if (arg == "--no-wide-retry") export_file.kernel.retry_wide_caches = false;
         else if (arg == "--recursive-proof-types") export_file.kernel.recursive_proof_types = true;
         else if (arg == "--eta-proof-fields") export_file.kernel.eta_proof_fields = true;
+        else if (arg == "--prefer-proof-conversion") export_file.kernel.prefer_proof_conversion = true;
         else if (arg == "--recheck-eta-field-types") export_file.kernel.eta_known_sort = false;
         else if (arg == "--early-proof-comparison") export_file.kernel.early_proof_comparison = true;
         else if (arg == "--early-typed-proofs") export_file.kernel.early_typed_proofs = true;
@@ -830,6 +847,7 @@ int main(int argc, char* argv[]) {
         else if (arg == "--diagnose-typed-spine-proofs") export_file.diagnose_typed_spine_proofs = true;
         else if (arg == "--diagnose-stable-eta-contexts") export_file.diagnose_stable_eta_contexts = true;
         else if (arg == "--diagnose-conversion-matrix") export_file.diagnose_conversion_matrix = true;
+        else if (arg == "--diagnose-on-decline") export_file.diagnose_on_decline = true;
         else if (arg == "--diagnose-eq-trace") export_file.diagnose_eq_trace = true;
         else if (arg == "--diagnose-spine-levels") export_file.diagnose_spine_levels = true;
         else if (arg == "--diagnose-structural-spine-levels") export_file.diagnose_structural_spine_levels = true;
@@ -858,6 +876,7 @@ int main(int argc, char* argv[]) {
         else if (arg == "--diagnose-iterative-application") export_file.diagnose_iterative_application = true;
         else if (arg == "--diagnose-iterative-binders") export_file.diagnose_iterative_binders = true;
         else if (arg == "--diagnose-iterative-open") export_file.diagnose_iterative_open = true;
+        else if (arg == "--diagnose-resume-deep-comparisons") export_file.diagnose_resume_deep_comparisons = true;
         else if (arg == "--diagnose-long-nat-chains") export_file.diagnose_long_nat_chains = true;
         else if (arg == "--diagnose-lazy-nat-successor") export_file.diagnose_lazy_nat_successor = true;
         else if (arg == "--diagnose-deferred-whnf") export_file.diagnose_deferred_whnf = true;
@@ -927,14 +946,16 @@ int main(int argc, char* argv[]) {
                          "[--cache-failed-equalities] "
                          "[--checked-conversion-inference] [--project-before-beta] [--cache-eta-context-failures] "
                          "[--stable-eta-contexts] [--track-eta-dependencies] [--diagnose-stable-eta-contexts] "
-                         "[--diagnose-conversion-matrix] "
+                         "[--diagnose-conversion-matrix] [--diagnose-on-decline] "
                          "[--cache-level-checks] [--guard-level-cases] [--compare-suspended-spines] [--bounded-spine-search] "
                          "[--typed-spine-proofs] [--diagnose-typed-spine-proofs] "
                          "[--reverse-type-comparison] [--share-comparison-binders] [--bidirectional-binders] "
                          "[--no-unbounded-spine-retry] [--proof-aware-k] [--partial-recursor-eta] [--eta-function-results] "
-                         "[--iterative-whnf-spines] [--iterative-open] [--long-nat-chains] [--retry-extended-lazy-delta] "
+                         "[--iterative-whnf-spines] [--iterative-open] [--diagnose-resume-deep-comparisons] "
+                         "[--long-nat-chains] [--retry-extended-lazy-delta] "
                          "[--lazy-nat-successor] [--defer-closed-whnf] [--defer-scoped-whnf] "
                          "[--no-wide-retry] [--recursive-proof-types] [--eta-proof-fields] [--recheck-eta-field-types] "
+                         "[--prefer-proof-conversion] "
                          "[--no-eta-proof-field-retry] [--no-recursive-proof-retry] "
                          "[--sequential-iota] [--sequential-beta] [--beta-closures] [--no-beta-retry] "
                          "[--batch-open-cache] [--trim-batch-open] [--no-intern-temporary] "
@@ -957,7 +978,10 @@ int main(int argc, char* argv[]) {
         }
     }
     if (!path) { std::cerr << "expected an export file path\n"; return 3; }
-    if (load_only && export_file.diagnose_line) { std::cerr << "diagnosis requires a checked prefix\n"; return 3; }
+    if (load_only && (export_file.diagnose_line || export_file.diagnose_on_decline)) {
+        std::cerr << "diagnosis requires a checked prefix\n";
+        return 3;
+    }
     std::ifstream input(path, std::ios::binary);
     if (!input) { std::cerr << "could not open the export\n"; return 3; }
     const auto start = std::chrono::steady_clock::now();

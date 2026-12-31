@@ -495,6 +495,12 @@ Callgrind 3.26.0の利用者領域での実行を確認した。固定Mathlib先
 
 同じバイナリ・同じ入力の処理別計測で、証明フィールド照合を初手に置くとCPU57.388秒、再帰的な証明型比較も初手に置くと39.113秒で、両構成とも受理した。基準の72.159秒から合わせて45.8%減り、途中で失敗した試行は5,783回から59回、失敗試行のCPUは31.913秒から5.697秒に減った。最大RSSは基準395,904 KiB、両方式を初手で使う構成261,084 KiB。この比較は計測を有効にした各1回。ログは `profile/phase-attempts-scopecheck-prefix-8441206-fields.log` と `profile/phase-attempts-scopecheck-prefix-8441206-fields-recursive.log`。
 
+`--prefer-proof-conversion` は通常の宣言本体で両方の証明比較を最初に試し、保留または拒否したときに従来の試行順で検査し直す。8,441,206行の入力を処理別タイマーなしで受理し、試作の初回CPUは31.40秒だった。同じバイナリの対照試行は共有コアで壁時間上限に達したため、この比較の受理完了時間の倍率は算出していない。ログは `profile/bench-preferred-proofs-prefix-8441206.tsv`。
+
+固定461,789行で同じ試作バイナリをCallgrindで計測した命令参照数は、基準4,276,841,763、閉じた入力の型再利用4,263,229,036、段階的δ展開4,391,391,522、βの遅延代入4,408,947,335。全試行で受理した。ログは `profile/bench-callgrind-prototypes-prefix-461789.tsv`。
+
+深さ上限に達した比較から簡約へ戻る方式を、従来の試行を終えても深さで保留する宣言の追加試行に限った。個別再検査は `unit-like-eta-fail` と `proj-app-lazy-delta` が受理、結果を変えた変異と既存の `magma-list-pair-n7`、`magma-string-pair-n9` が保留で完了した。採点外の `--diagnose-on-decline` を付けると、最初に保留した通常の宣言を、同じチェック済み依存環境と同じ入力上で再プレイする。環境には検査済みの宣言だけが含まれ、終了値2は保留を表す。ログは `profile/controlled-depth-targets.tsv` と `profile/diagnose-on-decline-gate-bad.log`。
+
 ### 同一ArenaデプロイでのMathlib全体
 
 公式結果を2026/12/31 17:43 JST公開の revision `cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8` から取得した。命令数のGは10億、Tは1兆。Arenaの順位表は60億命令あたり1仮想秒で表示する。Scopecheck接頭辞のローカル計測値との倍率は算出していない。[公式順位表と計測方式](https://arena.lean-lang.org/)

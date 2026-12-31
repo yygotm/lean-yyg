@@ -204,6 +204,7 @@ public:
     bool eta_function_results = false;
     bool iterative_open = false;
     bool iterative_whnf_spines = false;
+    bool resume_deep_comparisons = false;
     bool long_nat_chains = false;
     bool lazy_nat_successor = false;
     bool defer_closed_whnf = false;
@@ -227,6 +228,7 @@ public:
     bool cache_failed_equalities = false;
     bool recursive_proof_types = false;
     bool eta_proof_fields = false;
+    bool prefer_proof_conversion = false;
     bool eta_known_sort = true;
     bool early_proof_comparison = false;
     bool early_typed_proofs = false;
@@ -266,7 +268,7 @@ public:
                                    "unbounded_spines", "recursive_proof_types", "eta_proof_fields",
                                    "wide_caches", "held_arithmetic", "held_iterations", "iterative_application",
                                    "iterative_binders", "extended_lazy_delta", "cached_levels",
-                                   "eta_dependencies"};
+                                   "eta_dependencies", "resume_deep_comparisons"};
         for (const auto& [key, totals] : check_attempts) {
             auto [mode, budget, ways] = key;
             output << "check_attempt budget=" << budget << " cache_ways=" << ways << " mode=";
@@ -287,26 +289,8 @@ public:
 
     void check(Decl declaration) {
         ensure_fresh(declaration.name);
-        try {
-            check_with_binary_retry(declaration);
-        } catch (const Decline& failure) {
-            std::string_view reason = failure.what();
-            bool depth_limit = reason == "kernel recursion depth limit";
-            bool retry_arithmetic = retry_held_arithmetic && hold_numeric_head && native_flags() &&
-                                    (depth_limit || reason == "kernel work limit");
-            bool retry_typing = retry_iterative_typing && depth_limit && (!iterative_application || !iterative_binders);
-            bool accepted = retry_arithmetic && (check_with_restricted_reduction(declaration, true, false, false) ||
-                                                 check_with_restricted_reduction(declaration, true, true, false));
-            if (!accepted && retry_typing)
-                accepted = check_with_restricted_reduction(declaration, retry_arithmetic, retry_arithmetic, true);
-            if (!accepted && retry_extended_lazy_delta && !extended_lazy_delta && !ranked_lazy_delta &&
-                (depth_limit || reason == "kernel work limit" || reason == "conversion outside the implemented rules"))
-                accepted = check_with_lazy_delta_retry(declaration);
-            if (!accepted && proof_retry_budget && (depth_limit || reason == "kernel work limit" ||
-                                                    reason == "conversion outside the implemented rules"))
-                accepted = check_with_proof_budget(declaration);
-            if (!accepted) throw;
-        }
+        if (!prefer_proof_conversion || (recursive_proof_types && eta_proof_fields) ||
+            !check_preferred_proofs(declaration)) check_default_body(declaration);
         Id name = declaration.name;
         if (retry_held_arithmetic && declaration.kind == DeclKind::Def)
             declaration.nat_iteration_arity = nat_iterator_arity(declaration);
@@ -325,6 +309,50 @@ public:
     }
 
 private:
+    bool check_preferred_proofs(const Decl& declaration) {
+        struct RestoreProofMode {
+            Kernel& kernel;
+            bool types, fields;
+            ~RestoreProofMode() {
+                kernel.recursive_proof_types = types;
+                kernel.eta_proof_fields = fields;
+            }
+        } restore{*this, recursive_proof_types, eta_proof_fields};
+        recursive_proof_types = true;
+        eta_proof_fields = true;
+        try {
+            check_body(declaration);
+            return true;
+        } catch (const Decline&) {
+            return false;
+        } catch (const Invalid&) {
+            return false;
+        }
+    }
+    void check_default_body(const Decl& declaration) {
+        try {
+            check_with_binary_retry(declaration);
+        } catch (const Decline& failure) {
+            std::string_view reason = failure.what();
+            bool depth_limit = reason == "kernel recursion depth limit";
+            bool retry_arithmetic = retry_held_arithmetic && hold_numeric_head && native_flags() &&
+                                    (depth_limit || reason == "kernel work limit");
+            bool retry_typing = retry_iterative_typing && depth_limit && (!iterative_application || !iterative_binders);
+            bool accepted = retry_arithmetic && (check_with_restricted_reduction(declaration, true, false, false) ||
+                                                 check_with_restricted_reduction(declaration, true, true, false));
+            if (!accepted && retry_typing)
+                accepted = check_with_restricted_reduction(declaration, retry_arithmetic, retry_arithmetic, true);
+            if (!accepted && retry_extended_lazy_delta && !extended_lazy_delta && !ranked_lazy_delta &&
+                (depth_limit || reason == "kernel work limit" || reason == "conversion outside the implemented rules"))
+                accepted = check_with_lazy_delta_retry(declaration);
+            if (!accepted && proof_retry_budget && (depth_limit || reason == "kernel work limit" ||
+                                                    reason == "conversion outside the implemented rules"))
+                accepted = check_with_proof_budget(declaration);
+            if (!accepted && retry_typing)
+                accepted = check_with_restricted_reduction(declaration, false, false, true, true);
+            if (!accepted) throw;
+        }
+    }
     struct CheckAttemptTotals {
         uint64_t accepted = 0, unsuccessful = 0;
         uint64_t accepted_work = 0, unsuccessful_work = 0;
@@ -336,7 +364,7 @@ private:
             !batch_beta, !hold_numeric_head, broad_binary_inputs, !bounded_spine_search,
             recursive_proof_types, eta_proof_fields, wide_cache_active, hold_blocked_arithmetic,
             hold_large_nat_iterations, iterative_application, iterative_binders, extended_lazy_delta,
-            cache_level_checks, track_eta_dependencies,
+            cache_level_checks, track_eta_dependencies, resume_deep_comparisons,
         };
         unsigned mode = 0;
         for (size_t i = 0; i < modes.size(); ++i) mode |= static_cast<unsigned>(modes[i]) << i;
@@ -394,13 +422,13 @@ private:
         }
     }
     bool check_with_restricted_reduction(const Decl& declaration, bool hold_arithmetic, bool hold_iterations,
-                                         bool iterative_typing) {
+                                         bool iterative_typing, bool resume_comparison = false) {
         // The original check already tried unfolding these operations. A
         // separate declaration epoch lets conversion try congruence on their
         // certified heads before traversing open unary recursion.
         struct RestoreRetryModes {
             Kernel& kernel;
-            bool applications, binders, open, whnf_spines;
+            bool applications, binders, open, whnf_spines, resume;
             ~RestoreRetryModes() {
                 kernel.hold_blocked_arithmetic = false;
                 kernel.hold_large_nat_iterations = false;
@@ -409,8 +437,10 @@ private:
                 kernel.iterative_binders = binders;
                 kernel.iterative_open = open;
                 kernel.iterative_whnf_spines = whnf_spines;
+                kernel.resume_deep_comparisons = resume;
             }
-        } restore{*this, iterative_application, iterative_binders, iterative_open, iterative_whnf_spines};
+        } restore{*this, iterative_application, iterative_binders, iterative_open, iterative_whnf_spines,
+                  resume_deep_comparisons};
         hold_blocked_arithmetic = hold_arithmetic;
         hold_large_nat_iterations = hold_iterations;
         broad_binary_inputs = native_binary_arithmetic && retry_binary_inputs;
@@ -418,6 +448,7 @@ private:
         iterative_binders |= iterative_typing;
         iterative_open |= iterative_typing;
         iterative_whnf_spines |= iterative_typing;
+        resume_deep_comparisons |= resume_comparison;
         try {
             check_with_beta_retry(declaration);
             return true;
@@ -2422,7 +2453,7 @@ private:
             ++spine_search_cutoffs;
             return false;
         } catch (const Decline& failure) {
-            if (!iterative_application || std::string_view(failure.what()) != "kernel recursion depth limit") throw;
+            if (!resume_deep_comparisons || std::string_view(failure.what()) != "kernel recursion depth limit") throw;
             // A deep speculative comparison can still have a shallow
             // normal form. Leave the reduction path available.
             ++spine_search_cutoffs;
@@ -2664,7 +2695,7 @@ private:
             try {
                 if (compare(first, second, depth + 1, false, false)) return;
             } catch (const Decline& failure) {
-                if (!iterative_application || std::string_view(failure.what()) != "kernel recursion depth limit") throw;
+                if (!resume_deep_comparisons || std::string_view(failure.what()) != "kernel recursion depth limit") throw;
                 ++spine_search_cutoffs;
             }
             if (compare(first, second, depth + 1, true, true)) return;
