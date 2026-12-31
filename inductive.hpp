@@ -587,11 +587,13 @@ inline void Kernel::check_inductive_once(std::vector<Inductive> groups, std::vec
         auto& member = groups[index];
         ensure_fresh(member.recursor.name);
         env.emplace(member.recursor.name, member.recursor);
-        if (member.projections) {
+        bool legacy_projection = index < declared && member.legacy && member.constructors.size() == 1;
+        if (member.projections || legacy_projection) {
             const auto& ctor = member.constructors.front();
             auto& sorts = constructors[starts[index]].field_sorts;
             structures.emplace(member.type.name, Structure{ctor.decl.name, member.parameters, ctor.fields, member.eta,
-                                                          std::move(sorts)});
+                                                          std::move(sorts),
+                                                          legacy_projection ? member.indices : missing, always_data});
         }
         Id eta_family = member.eta ? member.type.name : missing;
         if (index >= declared && member.rules.size() == 1) {
@@ -729,7 +731,31 @@ inline Id Kernel::project_type(Expr projection, unsigned depth, bool checked) {
     const auto& s = given->second;
     Json::require(projection.b < s.fields, "projection field out of range");
     Id structure_type = checked ? infer_checked_term(projection.c, depth + 1) : infer(projection.c, depth + 1);
-    Id type = structure_telescope(whnf(structure_type, depth + 1, true), projection.a, s, depth);
+    Id reduced_type = whnf(structure_type, depth + 1, true);
+    Id type = structure_telescope(reduced_type, projection.a, s, depth);
+    if (s.legacy_indices != missing) {
+        bool proof = !s.legacy_always_data && level_equal(known_type_sort(reduced_type, depth + 1), 0);
+        auto field = [&](Id telescope) {
+            auto binder = terms[whnf(telescope, depth + 1, true)];
+            Json::require(binder.op == Op::Pi, "projection field telescope ended early");
+            return binder;
+        };
+        auto require_proof = [&](Id domain) {
+            if (proof) Json::require(level_equal(known_type_sort(domain, depth + 1), 0),
+                                     "projection extracts data from a proof");
+        };
+        for (Id i = 0; i < projection.b; ++i) {
+            auto binder = field(type);
+            type = binder.b;
+            if (terms[type].loose != 0) {
+                require_proof(binder.a);
+                type = open(type, make(Op::Proj, projection.a, i, projection.c), 0, depth + 1);
+            }
+        }
+        Id domain = field(type).a;
+        require_proof(domain);
+        return domain;
+    }
     for (Id i = 0; i < projection.b; ++i) {
         auto binder = terms[type];
         type = open(binder.b, make(Op::Proj, projection.a, i, projection.c), 0, depth + 1);
@@ -745,14 +771,16 @@ inline Id Kernel::structure_telescope(Id head, Id structure, const Structure& s,
         head = terms[head].a;
     }
     auto family = terms[head];
-    Json::require(family.op == Op::Const && family.a == structure && params.size() == s.parameters,
+    size_t indices = s.legacy_indices == missing ? 0 : s.legacy_indices;
+    Json::require(family.op == Op::Const && family.a == structure && params.size() == s.parameters + indices,
                   "projection structure type mismatch");
     constant(family);
     const auto& ctor = env.at(s.ctor);
     Id type = instantiate(ctor.type, ctor.params, family.b, depth + 1);
-    for (auto it = params.rbegin(); it != params.rend(); ++it) {
-        auto binder = terms[type];
-        type = open(binder.b, *it, 0, depth + 1);
+    for (size_t i = 0; i < s.parameters; ++i) {
+        auto binder = terms[s.legacy_indices == missing ? type : whnf(type, depth + 1, true)];
+        Json::require(binder.op == Op::Pi, "projection parameter telescope ended early");
+        type = open(binder.b, params[params.size() - i - 1], 0, depth + 1);
     }
     return type;
 }

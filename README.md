@@ -662,6 +662,16 @@ CPUとworkは各実行の累積ログから区間の両端を差し引いた。5
 
 CSLib `8279282593a9c0903f6632ff173309b06808747f` は公式と同じSHA-256 `03c6643aae0ba149177f915b34af6e0b2acfbd8c2e0df77b2259b10a56f889ce` に一致した。Scopecheckは全48,102,808行・476,170宣言を受理した。Linux CPU 8のCPU時間288.30秒、壁時計288.34秒、最大RSS 1,382,188 KiB。ログは `profile/arena-extra-cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/cslib-check.*`。[公式CSLib入力](https://github.com/leanprover/lean-kernel-arena/blob/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/tests/cslib.yaml)
 
+小規模493件では正例235件受理・23件保留、反例155件拒否・80件保留。誤判定・時間切れは0件で、従来判定の後退も0件だった。追加の採点対象 `grind-ring-5` と `unit-like-eta-fail` は両方受理。公式の未採点12件は3件受理・3件拒否・6件保留。各入力は固定デプロイのSHA-256と照合した。ログは `profile/lexical-input-final/`。
+
+### Cedarの旧版射影
+
+固定Cedarの入力はLean 4.36.0とlean4export 3.1.0で生成し、公式SHA-256 `787b0e0790186f14f79f450896650fe120cd64efcdb4ca9220667612519f0a79` に一致した。最初の検査は1,040,129行目の `ByteArray.utf8DecodeChar?_utf8EncodeChar_append` で、`Exists` の証明フィールドを射影できず誤拒否した。
+
+旧形式では検査済みの単一コンストラクタから射影の型を求め、帰納型の引数の数をパラメータと添字の合計で照合する。射影元がPropなら、取り出すフィールドと、その型を求めるのに必要な先行フィールドがPropであることを確認する。固定Leanとの独立正反例は、証明・添字付きデータの射影2件を両方が受理し、証明からデータを直接または依存フィールドを通じて取り出す2件を両方が拒否した。再実行は `python3 verify_legacy_projections.py ./scopecheck path/to/lean-4.36.0/bin path/to/output`。[Lean 4.36.0の射影規則](https://github.com/leanprover/lean4/blob/v4.36.0/src/kernel/type_checker.cpp#L231-L275)
+
+修正後は全15,913,292行・146,058宣言を受理した。Linux CPU 8でCPU 216.44秒、壁時計216.46秒、最大RSS 729,840 KiB。ログは `profile/legacy-proof-projections/cedar.*`。[公式Cedar入力](https://github.com/leanprover/lean-kernel-arena/blob/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/tests/cedar.yaml)
+
 ### 同一ArenaデプロイでのMathlib全体
 
 公式結果を2026/12/31 17:43 JST公開の revision `cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8` から取得した。命令数のGは10億、Tは1兆。Arenaの順位表は60億命令あたり1仮想秒で表示する。Scopecheck接頭辞のローカル計測値との倍率は算出していない。[公式順位表と計測方式](https://arena.lean-lang.org/)

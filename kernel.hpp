@@ -1317,6 +1317,8 @@ private:
         Id ctor, parameters, fields;
         bool eta;
         std::vector<FieldSort> field_sorts;
+        Id legacy_indices = missing;
+        bool legacy_always_data = false;
     };
     std::unordered_map<Id, Structure> structures;
     struct Container {
