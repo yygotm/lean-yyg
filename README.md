@@ -546,6 +546,16 @@ ScopecheckのCPU時間は同じバイナリの従来設定から55.84%減った�
 
 `--fused-beta-substitution` は、定義本体の宇宙引数の具体化と、β簡約で束縛を開く置換を同じ走査で処理する試作。型や局所変数の文脈を変えた反例を含む独立50件の判定は基準と一致した。固定Mathlib先頭2,325,731行の各3回のCPU中央値は4.61秒から4.56秒。一時項の再利用数は21,788,611から21,416,021。ログは `profile/bench-fused-substitution-prefix-2325731.tsv` と `profile/fused-substitution-probes.tsv`。
 
+### 20:04 の遅延簡約の再試行
+
+証明比較優先と束縛を閉じるキャッシュを使った全体検査は86,294,428行を受理した。86,294,429行目の `_private.Mathlib.NumberTheory.ModularForms.LevelOne.DimensionFormula.0.ModularForm.E₆_qExpansion_coeff_one._proof_1_1` で深さ上限512に達した。ユーザーCPU 658.93秒、システムCPU 2.19秒、壁時計661.20秒、最大RSS 2,505,860 KiB。ログは `profile/stage-mathlib-close-cache.log`。
+
+このBernoulli数の証明を固定環境から輸出した依存閉包は179,468行・2,485宣言、SHA-256は `bc90e427a7065d10f7be25abd7b18bfebdc0e733b74ae8ffc70a53c6fa13b1b4`。固定Leanは受理。逐次βと局所文脈を保った遅延WHNFの再プレイも、1,934,527 work、最大深さ401で受理した。`--retry-scoped-whnf` は深さで保留した宣言に限り、この方式を既存の作業予算で試す。通常検査も受理し、延期して再開した簡約は311件だった。結論の有理数を変えた入力は固定Leanが拒否し、Scopecheckは保留した。SHA-256は `3d2adfbedbf543891761c4019504a7ec223ebd88c473e6b5024912f9a11065c1`。
+
+遅延WHNFの結果の局所変数範囲を確認する保護を加えて独立54件を実行し、正例の受理と、深い変異を含む反例の拒否または保留を照合した。全体再検査に使った保護追加前のバイナリでも公式小規模493件の判定を全件維持した。ログは `profile/scoped-guarded-probes.tsv`、`profile/corpus-scoped-mathlib-filewise.json`、`profile/stage-mathlib-scoped.log`。
+
+公式SHAに一致するInitとStdは、それぞれ4,571,371行目と9,834,674行目の同じ有限判定で保留した。停止宣言は `String.fromUTF8Lossy_surrogate_append` の内部証明。依存閉包136,303行は固定Leanが受理した。診断用の64M workでは両β方式が受理し、弱頭簡約の途中結果を再利用すると一括βの代入workが25,109,029から17,358,121に減った。通常検査の予算は既存設定のまま。ログは `profile/arena-core-cb9adefe/`。
+
 ### 同一ArenaデプロイでのMathlib全体
 
 公式結果を2026/12/31 17:43 JST公開の revision `cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8` から取得した。命令数のGは10億、Tは1兆。Arenaの順位表は60億命令あたり1仮想秒で表示する。Scopecheck接頭辞のローカル計測値との倍率は算出していない。[公式順位表と計測方式](https://arena.lean-lang.org/)

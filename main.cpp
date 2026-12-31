@@ -818,6 +818,7 @@ int main(int argc, char* argv[]) {
         else if (arg == "--lazy-nat-successor") export_file.kernel.lazy_nat_successor = true;
         else if (arg == "--defer-closed-whnf") export_file.kernel.defer_closed_whnf = true;
         else if (arg == "--defer-scoped-whnf") export_file.kernel.defer_scoped_whnf = true;
+        else if (arg == "--retry-scoped-whnf") export_file.kernel.retry_scoped_whnf = true;
         else if (arg == "--no-native-nat") export_file.kernel.native_naturals = false;
         else if (arg == "--native-big-nat") export_file.kernel.native_big_arithmetic = true;
         else if (arg == "--native-nat-division") export_file.kernel.native_nat_division = true;
@@ -973,7 +974,7 @@ int main(int argc, char* argv[]) {
                          "[--no-unbounded-spine-retry] [--proof-aware-k] [--partial-recursor-eta] [--eta-function-results] "
                          "[--iterative-whnf-spines] [--iterative-open] [--diagnose-resume-deep-comparisons] "
                          "[--long-nat-chains] [--retry-extended-lazy-delta] "
-                         "[--lazy-nat-successor] [--defer-closed-whnf] [--defer-scoped-whnf] "
+                         "[--lazy-nat-successor] [--defer-closed-whnf] [--defer-scoped-whnf] [--retry-scoped-whnf] "
                          "[--no-wide-retry] [--recursive-proof-types] [--eta-proof-fields] [--recheck-eta-field-types] "
                          "[--prefer-proof-conversion] "
                          "[--no-eta-proof-field-retry] [--no-recursive-proof-retry] "

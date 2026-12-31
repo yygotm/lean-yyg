@@ -215,6 +215,7 @@ public:
     bool lazy_nat_successor = false;
     bool defer_closed_whnf = false;
     bool defer_scoped_whnf = false;
+    bool retry_scoped_whnf = false;
     bool native_naturals = true;
     bool native_big_arithmetic = false;
     bool native_binary_arithmetic = false;
@@ -275,7 +276,7 @@ public:
                                    "unbounded_spines", "recursive_proof_types", "eta_proof_fields",
                                    "wide_caches", "held_arithmetic", "held_iterations", "iterative_application",
                                    "iterative_binders", "extended_lazy_delta", "cached_levels",
-                                   "eta_dependencies", "resume_deep_comparisons"};
+                                   "eta_dependencies", "resume_deep_comparisons", "deferred_scoped_whnf"};
         for (const auto& [key, totals] : check_attempts) {
             auto [mode, budget, ways] = key;
             output << "check_attempt budget=" << budget << " cache_ways=" << ways << " mode=";
@@ -357,7 +358,31 @@ private:
                 accepted = check_with_proof_budget(declaration);
             if (!accepted && retry_typing)
                 accepted = check_with_restricted_reduction(declaration, false, false, true, true);
+            if (!accepted && depth_limit && retry_scoped_whnf && !defer_scoped_whnf)
+                accepted = check_with_scoped_whnf_retry(declaration);
             if (!accepted) throw;
+        }
+    }
+    bool check_with_scoped_whnf_retry(const Decl& declaration) {
+        struct RestoreScopedRetry {
+            Kernel& kernel;
+            bool batch, binary;
+            ~RestoreScopedRetry() {
+                kernel.defer_scoped_whnf = false;
+                kernel.batch_beta = batch;
+                kernel.broad_binary_inputs = binary;
+            }
+        } restore{*this, batch_beta, broad_binary_inputs};
+        defer_scoped_whnf = true;
+        batch_beta = false;
+        broad_binary_inputs = native_binary_arithmetic;
+        try {
+            check_body(declaration);
+            return true;
+        } catch (const Decline&) {
+            return false;
+        } catch (const Invalid&) {
+            return false;
         }
     }
     struct CheckAttemptTotals {
@@ -371,7 +396,7 @@ private:
             !batch_beta, !hold_numeric_head, broad_binary_inputs, !bounded_spine_search,
             recursive_proof_types, eta_proof_fields, wide_cache_active, hold_blocked_arithmetic,
             hold_large_nat_iterations, iterative_application, iterative_binders, extended_lazy_delta,
-            cache_level_checks, track_eta_dependencies, resume_deep_comparisons,
+            cache_level_checks, track_eta_dependencies, resume_deep_comparisons, defer_scoped_whnf,
         };
         unsigned mode = 0;
         for (size_t i = 0; i < modes.size(); ++i) mode |= static_cast<unsigned>(modes[i]) << i;
@@ -810,6 +835,8 @@ private:
                 } task_scope{in_deferred_task};
                 in_deferred_task = true;
                 Id result = whnf(task.term, 0, task.delta, task.hold);
+                if (terms[result].loose || frontier_of(result) > frontier_of(task.term))
+                    throw Decline("deferred reduction escaped its local scope");
                 deferred_whnf_results.emplace(task.key(), result);
                 pending.pop_back();
             } catch (const DeferredWhnf& task) {
