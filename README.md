@@ -688,6 +688,8 @@ CSLib `8279282593a9c0903f6632ff173309b06808747f` は公式と同じSHA-256 `03c6
 
 con-lecheの公式SHA-256は `18657ec210a349c4d817057beba0a827c10dcb23c500e79787fa3f1cf4e5c468`。最初の全入力検査は3,587,880行目の `ConLeche.Json.unescape_sound` で深さ上限に達した。443,320行の依存閉包を固定Leanは受理し、Scopecheckも遅延展開の再試行を加えて受理した。全入力で遅延展開を有効にした検査はその宣言を越え、3,798,263行目の `ConLeche.Frontend.scanBinderInfo_agrees` で作業量上限に達した。次の停止宣言の519,623行の依存閉包は固定Leanが受理し、Scopecheckは有限判定で約413万の一括代入workを記録した。ログは `profile/con-leche-depth/` と `profile/con-leche-work/`。[公式con-leche入力](https://github.com/leanprover/lean-kernel-arena/blob/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/tests/con-leche.yaml)
 
+同じcon-leche依存閉包（SHA-256 `0f055ebd9fd7dc9c1a02c619a4ad38b33f8a87eb24c86b7e11c3241e55ecb4c7`）の診断用再プレイを64M workで行うと、停止宣言の検査は一括βと逐次βの両方で受理した。一括βでは一括代入23,673,947 work、WHNF 5,297,357 work、ι簡約3,249,587 workだった。検証済みリカーサの選ばれた枝だけを開く試作や、束縛環境を保持する有限Bool評価器も比較した。いずれも通常構成でのcon-leche全体受理は未確認。ログは `profile/window-diagnostics-clean/`、`profile/checked-minor-beta/`、`profile/closed-boolean-vm-port/`。
+
 ### 全体の失敗試行と代表入力
 
 固定Mathlibの全820,355宣言を受理した計測で、宣言単位のCPU時間と試行結果を同時に記録した。全体CPU 983.62秒、壁時計983.70秒、最大RSS 2,512,744 KiB。型検査試行の内訳は受理545.60秒、失敗416.82秒（43.3%）。失敗のうち作業量上限330.45秒、深さ上限40.27秒、型変換の未決46.10秒。CPU 8・15 GiBでの診断用計測。ログは `profile/heavy-declaration-windows/mathlib.*`。
@@ -718,7 +720,17 @@ con-lecheの公式SHA-256は `18657ec210a349c4d817057beba0a827c10dcb23c500e79787
 
 区間計測には `--declaration-times --check-attempts --progress-work --progress-every=10000000` を使う。宣言時間は各区間と全体の上位を出力し、試行時間はチェックポイントごとの累積値を予算・モード・停止理由別に出力する。`--batch-visit-stats` で一括代入の最大訪問量とキャッシュの命中・衝突を、`--application-prefix-stats` で適用の関数側が型の照合に入った回数と、その照合で一致した回数を記録する。`--batch-cache-bits=N` は一括代入キャッシュ有効時の枠数を (2^N) に設定する。
 
+代入対象に実際に現れる自由変数だけを再利用キーに含める試作も、同一バイナリ・Linux CPU 8・15 GiBの枠で各構成2回ずつ比較した。70–80百万行の代表はCPU中央値44.75秒から45.67秒、80–90百万行の代表は21.87秒から21.34秒。全試行で受理した。前者では105,921回の再利用があっても遅くなったため、採用を見送った。ログは `profile/sparse-batch-substitution/`。
+
+`--early-typed-proofs --typed-spine-proofs` を併用した構成も四区間の代表を受理した。20–30百万行の代表では、各2回のCPU中央値が27.50秒から22.62秒。正負493件すべてで基準版と同じ判定を返し、固定Leanで確認した独立51件は26件受理・7件拒否・18件保留で基準版と一致した。固定Mathlib全体もCPU 1,133.91秒、壁時計1,134.04秒、最大RSS 2,506,760 KiBで受理した。全体はLinux CPU 10の15 GiB枠。ログは `profile/heavy-declaration-windows/typed-proof-bench/` と `profile/window-diagnostics-clean/`。
+
 参考として、既存の `--iterative-application` を小規模パックの検査開始から有効にした構成は、正例244件受理・14件保留、反例155件拒否・80件保留、誤判定・時間切れ0件だった。追加受理は `folded-constant-first`、`folded-constant-last`、`unroll-versus-evaluate`。この構成の全Mathlib計測は未実施。ログは `profile/iterative-application-suite/corpus.json`。
+
+### コンパイラのプロファイル誘導最適化
+
+GCC 15.2で `-fprofile-generate` と `-fprofile-use` を使い、Scopecheck自身の独立検証用に生成した51入力から分岐と呼び出しの頻度を取得した。公式Arena入力は学習に使っていない。カーネルのコードと検査オプションは基準版と共通。Linux CPU 8の15 GiB枠で各2回交互に検査したCPU中央値は、70–80百万行の代表で45.72秒から39.50秒、80–90百万行の代表で21.77秒から19.25秒。いずれも全試行で受理した。
+
+固定Mathlib先頭461,789行（SHA-256 `863143e506fe8b1c1ddca997fb28daac008b808dff2ac90a867cd3628ec5c2c8`）では、Callgrindの命令参照数が4,327,265,545から3,427,386,217に減った（20.8%減）。両方とも受理した。これは同じ短い入力を使う計測器上での比較で、Arenaが記録する全体命令数とは別の値。ログは `profile/independent-profile-compiler/`。
 
 ### 同一ArenaデプロイでのMathlib全体
 
