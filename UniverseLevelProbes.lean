@@ -39,4 +39,10 @@ def useDependentTail (α : Sort u0) (family : α → Sort u1) (a : α) : depende
 def applyDependentTail (α : Sort u0) (family : α → Sort u1) (a _b : α) (item : family a) : family a :=
   useDependentTail α family a item
 
+def affineLevelsValid (X : Sort (max (u0 + 1) (u1 + 2))) :
+    Sort (max (max (u1 + 2) 1) (u0 + 1)) := X
+
+axiom affineLevelsChanged (X : Sort (max (u0 + 1) (u1 + 2))) :
+    Sort (max (max (u1 + 1) 1) (u0 + 1))
+
 end ScopecheckProbe

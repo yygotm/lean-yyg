@@ -601,13 +601,36 @@ ScopecheckのCPU時間は同じバイナリの従来設定から55.84%減った�
 
 先頭8,441,206行の閉じた入力型キャッシュでは、12,859件の入力式の型を保存し、183,675回再利用した。結果型自体は閉じていたが、一時領域にあるため保存しなかった推論は754,363回。これは成功した宣言内の推論回数で、相異なる入力式の件数ではない。ログは `profile/persistent-type-counts-prefix-8441206.log`。
 
+`--profile-closed-input-types` は、成功した宣言で閉じた単相の入力式から求めた閉じた一時型を、入力式IDで集計する。先頭8,441,206行では117,832個の入力式を観測し、612,031回が別の宣言で再登場した。直前の観測からの環境登録数は32以下が365,163回、33〜1,024が166,570回、1,025以上が80,298回。初出時の一時項・宇宙項・宇宙引数の生データは計44,433,968バイトで、異なる入力式間での共有と索引の費用は含まない。再訪推論の包括CPUは4.395秒で、入れ子呼び出しの時間が重複する。ログは `profile/compat-profile/closed-input-profile-8441206.log`。
+
+入力に残る項・宇宙だけを参照する一時型を、最大8命令の組み立て列として宣言成功後に保存する試作も比較した。2,325,731行で5,523件を保存し17,508回再利用した。各2回のCPU中央値は基準4.64秒、組み立て列4.66秒で、試作のままとした。ログは `profile/type-templates-and-legacy/prefix-2325731.tsv`、ソースのSHA-256は `8bb8f3df19e239ec002da1082afbf0d309434d43141d433cb49245c9ef2adf26`。
+
 ラムダ検査の束縛子列にも遅延代入を試した。固定先頭2,325,731行の各2回では、CPU中央値が基準4.94秒、ラムダ側の試作10.96秒、適用列との併用10.44秒だった。全試行で受理した。ラムダ側は速度が悪化したため採用を見送った。ログは `profile/batch-check-binders/`、ソースのSHA-256は `14f0c06690c61938cacd290b5988171cbc2a27e3a8c0d22cf7d72aaa2b67992f`。
 
 ### 固定Mathlibの完走
 
 一括βをスコープ付き再試行に足した構成で、96,218,747行目の停止点を越え、全118,667,316行・820,355宣言を受理した。終了値0。ユーザーCPU 938.49秒、システムCPU 2.80秒、壁時計941.38秒、最大RSS 2,505,932 KiB。バイナリのSHA-256は `c923e4e597f179c0b1cc745642cdbdf03fa5497916cfb5e2f488f653433832c0`。公式固定Leanも同じSHA-256の全入力を受理した。ログは `profile/stage-mathlib-scoped-both.log` と `profile/reference-mathlib-whole.log`。
 
+同じLinuxホストのCPU 2で同じSHA-256の全入力を、順位表3位のlean-meat `d06de69aa3ba8db4e4be0b826d1610c677e81aea` の公開実行方法で測定した。lean-meatはCPU 60.79秒、壁時計60.80秒、最大RSS 14,192,920 KiBで受理し、15 GiBの実行枠でメモリ制限イベントは0件。Scopecheckの完走版は同じコアの実行でCPU 941.29秒だった（約15.5倍）。それぞれ1回の実測で、Scopecheckは12 GiBの仮想メモリ上限を使った。ログは `profile/whole-external-cpu2/`。[lean-meatの公式Mathlib結果](https://arena.lean-lang.org/run/lean-meat/mathlib/)
+
+適用列を最適化したScopecheck `f6afc72` も、lean-meatと同じ15 GiBの実行枠と同じコアで全入力を受理した。CPU 986.40秒、壁時計986.50秒、最大RSS 2,509,580 KiB。lean-meatと同条件の全体比較では約16.2倍、Scopecheckの完走基準版に対しては約4.8%の増加だった。固定844万行では速かったが、全体では一時項キャッシュの再利用が6,497,934,367回から13,710,885,152回に増えた。標準の検査構成への採用は見送った。小規模493件の判定は維持され、追加正例 `grind-ring-5` と `unit-like-eta-fail` も受理した。ログは `profile/whole-external-cpu2/scopecheck-telescope.*`。
+
 追加の公式正例Reachabilityは、lean4export 3.1.0の環境で生成し公開SHA-256 `31d06d90f2cd6037bb03f98c771304b0530132be514ea1c63b31f3c975fda065` に一致した。Scopecheckは160行目の旧形式の帰納型宣言で保留した。固定Mathlibの完走と、採点対象503件の全件判定は別の進捗。ログは `profile/arena-reachability-cb9adefe/check.log`。[公式Reachabilityテスト](https://arena.lean-lang.org/test/reachability/)
+
+`--legacy-inductives` は3.1.0形式の帰納型・商型について、旧形式の署名、消去条件、リカーサの規則を組み立て直して照合する。公式Reachabilityは338,705行まで通過し、338,706行の `Bench.Arena.path_reachable._proof_1` で作業量上限に達した。最初の旧リカーサから規則を1つ削除した変異は拒否した。ログは `profile/shared-telescope-and-reachability/`。[Lean 4.34.1の帰納型規則](https://github.com/leanprover/lean4/blob/v4.34.1/src/kernel/inductive.cpp) · [同版の商型署名](https://github.com/leanprover/lean4/blob/v4.34.1/src/kernel/quot.cpp)
+
+`--direct-iota` は、規則の型と右辺を検査した添字なしのリカーサで、対応する分岐にコンストラクタのフィールドと同じリカーサへの再帰呼び出しを直接渡す。高階の再帰や相互再帰で呼び出す型が変わる場合は、検査済みの右辺を代入する既存経路を使う。Rustの `--rust-level-forms` は、非負整数の宇宙レベルを最大値と後続からなる式として比較する。条件付きの `imax` は既存の判定に委ねる。独立48件の照合を通過し、宇宙の係数を変えた反例と再帰フィールドの結果を差し替えた反例を固定LeanとScopecheckが拒否した。固定先頭2,325,731行の各2回では、基準4.64秒、両方式の併用4.62秒。採点用の構成には加えていない。ログは `profile/direct-iota-and-rust/`。
+
+```sh
+mkdir -p build
+rustc --edition 2021 --crate-type staticlib -C opt-level=3 -C panic=abort \
+  universe_fast.rs -o build/libuniverse_fast.a
+make -B -j1 CPPFLAGS=-DSCOPECHECK_RUST_UNIVERSES \
+  LDLIBS='build/libuniverse_fast.a -ldl -lpthread -lm'
+./scopecheck --rust-level-forms path/to/export.ndjson
+```
+
+`--progress-every=10000000 --progress-work` は検査の進行に沿って累積CPU、最大RSS、生成・再利用した一時項、型変換と代入のworkを出力する。共有される適用途中の型を逐次推論に戻す試作は、固定844万行で基準21.89秒、適用列のみ19.11秒に対して26.49秒だった。宇宙の代入キャッシュも別の固定844万行比較で適用列のみ19.05秒から26.86秒に増えた。両試作の計測を終えた。ログは `profile/shared-telescope-and-reachability/prefix-8441206.tsv` と `profile/legacy-acc-and-conversion/prefix-8441206.tsv`。
 
 ### 同一ArenaデプロイでのMathlib全体
 

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <ctime>
 #include <deque>
 #include <limits>
@@ -43,6 +44,16 @@ struct Level {
     Id a = 0, b = 0;
 };
 
+#ifdef SCOPECHECK_RUST_UNIVERSES
+static_assert(sizeof(Level) == 16 && alignof(Level) == alignof(Id));
+static_assert(offsetof(Level, kind) == 0 && offsetof(Level, polymorphic) == 4 && offsetof(Level, sort) == 5 &&
+              offsetof(Level, a) == 8 && offsetof(Level, b) == 12);
+static_assert(static_cast<Id>(LevelKind::Zero) == 0 && static_cast<Id>(LevelKind::Succ) == 1 &&
+              static_cast<Id>(LevelKind::Max) == 2 && static_cast<Id>(LevelKind::IMax) == 3 &&
+              static_cast<Id>(LevelKind::Param) == 4 && static_cast<Id>(FieldSort::Data) == 1);
+extern "C" int32_t scopecheck_universe_form(const Level*, size_t, Id, Id, uint32_t, uint32_t*);
+#endif
+
 enum class Op : Id { Bound, Sort, Const, App, Lam, Pi, Let, Proj, Nat, BigNat, Local, String, Bytes, BinaryNat };
 struct Expr {
     Op op : 4 = Op::Sort;
@@ -72,7 +83,11 @@ struct Constructor {
     Decl decl;
     Id fields;
 };
-struct Rule { Id ctor, fields, rhs; };
+struct Rule {
+    Id ctor, fields, rhs;
+    Id direct_minor = missing;
+    std::vector<Id> direct_recursive_fields;
+};
 struct Inductive {
     Decl type, recursor;
     std::vector<Constructor> constructors;
@@ -80,6 +95,7 @@ struct Inductive {
     Id parameters, indices;
     bool impredicative, large_elim, recursive, projections, eta, k;
     Id exported_minors = missing;
+    bool legacy = false;
 };
 struct AuxiliaryRecursor {
     Decl decl;
@@ -144,9 +160,15 @@ public:
     uint64_t reused_closed_input_types = 0;
     uint64_t saved_closed_input_types = 0;
     uint64_t temporary_closed_input_types = 0;
+    struct ClosedInputProfile {
+        uint64_t unique = 0, repeat_declaration = 0, payload_bytes = 0, unmeasured_payloads = 0;
+        std::array<uint64_t, 3> declaration_gaps{};
+        std::clock_t repeat_cpu = 0;
+    } closed_input_profile;
     uint64_t reused_open = 0;
     uint64_t reused_close = 0;
     uint64_t reused_universes = 0;
+    uint64_t rustic_level_forms = 0;
     uint64_t reused_conversion = 0;
     uint64_t native_nat_steps = 0;
     uint64_t native_big_nat_steps = 0;
@@ -156,10 +178,12 @@ public:
     std::string div_certificate, mod_certificate;
     uint64_t congruent_before_unfold = 0;
     uint64_t simultaneous_iota = 0;
+    uint64_t direct_iota_steps = 0;
     uint64_t simultaneous_beta = 0;
     uint64_t sequential_retries = 0;
     uint64_t reused_batch_open = 0;
     uint64_t reused_temporary = 0;
+    uint64_t measured_temporary_nodes = 0;
     uint64_t numeric_head_retries = 0;
     uint64_t lazy_delta_successes = 0;
     uint64_t wide_cache_retries = 0;
@@ -176,6 +200,7 @@ public:
     bool prune_substitution = true;
     bool memoize_inference = true;
     bool remember_closed_input_types = false;
+    bool profile_closed_input_types = false;
     bool memoize_open = true;
     bool memoize_close = false;
     bool specialize_universes = true;
@@ -188,6 +213,7 @@ public:
     bool track_eta_dependencies = false;
     bool cache_level_checks = false;
     bool guard_level_cases = false;
+    bool rust_level_forms = false;
     bool compare_suspended_spines = false;
     bool bounded_spine_search = false;
     bool typed_spine_proofs = false;
@@ -259,6 +285,7 @@ public:
     bool retry_beta = true;
     bool beta_closures = false;
     bool beta_iota_branch = false;
+    bool direct_iota = false;
     bool fused_beta_substitution = false;
     bool memoize_batch_open = false;
     unsigned batch_open_threshold = 0;
@@ -617,7 +644,7 @@ private:
 
 public:
     void check_inductive(std::vector<Inductive> groups, std::vector<AuxiliaryRecursor> auxiliaries);
-    void check_quotient(Decl declaration, QuotKind kind);
+    void check_quotient(Decl declaration, QuotKind kind, bool legacy);
     void enable_wide_caches() {
         size_t capacity = size_t{1} << wide_cache_bits;
         wide_open.resize(capacity);
@@ -813,6 +840,77 @@ private:
 #endif
         locals.clear();
     }
+    std::optional<size_t> closed_type_payload(Id root, Scratch saved) const {
+        std::unordered_set<Id> nodes, universe_nodes, universe_arguments;
+        std::vector<Id> pending{root}, pending_levels;
+        while (!pending.empty()) {
+            Id id = pending.back();
+            pending.pop_back();
+            if (id < saved.terms || !nodes.insert(id).second) continue;
+            if (nodes.size() > 2048) return std::nullopt;
+            auto term = terms[id];
+            switch (term.op) {
+            case Op::App: case Op::Lam: case Op::Pi:
+                pending.insert(pending.end(), {term.a, term.b});
+                break;
+            case Op::Let:
+                pending.insert(pending.end(), {term.a, term.b, term.c});
+                break;
+            case Op::Proj: pending.push_back(term.c); break;
+            case Op::Sort: pending_levels.push_back(term.a); break;
+            case Op::Const:
+                for (Id i = 0; i < term.c; ++i) {
+                    Id index = term.b + i;
+                    if (index >= saved.arguments && universe_arguments.insert(index).second)
+                        pending_levels.push_back(arguments[index]);
+                }
+                break;
+            case Op::BigNat:
+                if (term.a >= saved.naturals) return std::nullopt;
+                break;
+            case Op::BinaryNat:
+#ifdef SCOPECHECK_GMP
+                if (term.a >= saved.binary_naturals) return std::nullopt;
+#endif
+                break;
+            default: break;
+            }
+        }
+        while (!pending_levels.empty()) {
+            Id id = pending_levels.back();
+            pending_levels.pop_back();
+            if (id < saved.levels || !universe_nodes.insert(id).second) continue;
+            if (universe_nodes.size() > 2048) return std::nullopt;
+            auto level = levels[id];
+            if (level.kind == LevelKind::Succ || level.kind == LevelKind::Max || level.kind == LevelKind::IMax)
+                pending_levels.push_back(level.a);
+            if (level.kind == LevelKind::Max || level.kind == LevelKind::IMax) pending_levels.push_back(level.b);
+        }
+        return nodes.size() * sizeof(Expr) + universe_nodes.size() * sizeof(Level) + universe_arguments.size() * sizeof(Id);
+    }
+
+    void record_closed_input_profile(Scratch saved) {
+        size_t declaration = env.size() + 1;
+        for (auto [term, type, cpu] : pending_closed_input_profile) {
+            if (term >= last_closed_input_declaration.size())
+                last_closed_input_declaration.resize(static_cast<size_t>(term) + 1);
+            auto& previous = last_closed_input_declaration[term];
+            if (previous == declaration) continue;
+            if (previous == 0) {
+                ++closed_input_profile.unique;
+                auto bytes = closed_type_payload(type, saved);
+                if (bytes) closed_input_profile.payload_bytes += *bytes;
+                else ++closed_input_profile.unmeasured_payloads;
+            } else {
+                ++closed_input_profile.repeat_declaration;
+                size_t gap = declaration - previous;
+                ++closed_input_profile.declaration_gaps[gap <= 32 ? 0 : gap <= 1024 ? 1 : 2];
+                closed_input_profile.repeat_cpu += cpu;
+            }
+            previous = declaration;
+        }
+    }
+
     void check_body(const Decl& declaration) {
         auto saved = begin_declaration(declaration.params);
         CheckAttemptTimer attempt{measure_check_attempts ? &current_check_attempt() : nullptr, fuel,
@@ -827,16 +925,19 @@ private:
                 closed_input_types[term] = type + 1;
             }
             temporary_closed_input_types += pending_temporary_closed_input_types;
+            if (profile_closed_input_types) record_closed_input_profile(saved);
         } catch (...) {
             collect_closed_input_types = false;
             pending_closed_input_types.clear();
             pending_temporary_closed_input_types = 0;
+            pending_closed_input_profile.clear();
             end_declaration(saved);
             throw;
         }
         collect_closed_input_types = false;
         pending_closed_input_types.clear();
         pending_temporary_closed_input_types = 0;
+        pending_closed_input_profile.clear();
         end_declaration(saved);
         attempt.accepted = true;
     }
@@ -1008,6 +1109,7 @@ public:
         terms.emplace_back(op, loose, poly, a, b, c);
         if (slot) *slot = {epoch, id};
         if (in_declaration) {
+            if (measure_steps) ++measured_temporary_nodes;
             Id frontier = 0;
             switch (op) {
             case Op::Local: frontier = a + 1; break;
@@ -1099,6 +1201,9 @@ private:
     bool collect_closed_input_types = false;
     std::vector<std::pair<Id, Id>> pending_closed_input_types;
     uint64_t pending_temporary_closed_input_types = 0;
+    struct ClosedInputSample { Id term, type; std::clock_t cpu; };
+    std::vector<ClosedInputSample> pending_closed_input_profile;
+    std::vector<size_t> last_closed_input_declaration;
     std::vector<Id> closed_input_types;
     struct DeferredWhnf {
         Id term;
@@ -1915,6 +2020,23 @@ private:
     }
     bool compare_levels(Id a, Id b) {
         if (structural_level(a, b, 0)) return true;
+#ifdef SCOPECHECK_RUST_UNIVERSES
+        if (rust_level_forms) {
+            unsigned allowance = fuel;
+            if (bounded_spine_search && spine_fuel_floor)
+                allowance = fuel > spine_fuel_floor ? fuel - spine_fuel_floor : 0;
+            uint32_t visits = 0;
+            auto result = scopecheck_universe_form(levels.data(), levels.size(), a, b, std::min(allowance, 512u), &visits);
+            if (result >= 0) {
+                constexpr auto work = static_cast<size_t>(Work::UniverseCompare);
+                if (measure_steps) measured_steps[work] += visits;
+                if (profiling) profiling->work[work] += visits;
+                fuel -= visits;
+                ++rustic_level_forms;
+                return result == 1;
+            }
+        }
+#endif
         std::vector<Id> vars;
         if (!level_variables(a, vars, 0) || !level_variables(b, vars, 0)) {
             // Reassociation, commutation and idempotence of max are exact
@@ -3039,11 +3161,18 @@ private:
             return slot.type;
         }
         cache_event(Cache::Infer, false, slot.epoch == epoch);
+        auto started = profile_closed_input_types && persistent ? std::clock() : std::clock_t(-1);
         Id type = infer_uncached(id, depth);
         slot = {epoch, id, type};
         if (persistent && !terms[type].loose && !terms[type].polymorphic) {
             if (type < source_terms) pending_closed_input_types.emplace_back(id, type);
-            else if (frontier_of(type) == 0) ++pending_temporary_closed_input_types;
+            else if (frontier_of(type) == 0) {
+                ++pending_temporary_closed_input_types;
+                if (started != std::clock_t(-1)) {
+                    auto finished = std::clock();
+                    pending_closed_input_profile.push_back({id, type, finished >= started ? finished - started : 0});
+                }
+            }
         }
         return type;
     }

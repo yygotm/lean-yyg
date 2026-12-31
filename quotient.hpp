@@ -4,7 +4,7 @@
 
 namespace arena {
 
-inline void Kernel::check_quotient(Decl decl, QuotKind kind) {
+inline void Kernel::check_quotient(Decl decl, QuotKind kind, bool legacy) {
     if (!eq_certified) throw Decline("quotient requires the certified Eq inductive");
     auto idx = static_cast<size_t>(kind);
     Json::require(idx == quot_count && decl.name == quot_names[idx], "wrong quotient primitive order or name");
@@ -26,7 +26,8 @@ inline void Kernel::check_quotient(Decl decl, QuotKind kind) {
     Id result;
     switch (kind) {
     case QuotKind::Type:
-        result = abstract(Op::Pi, {alpha, relation}, make(Op::Sort, level(LevelKind::Max, level(LevelKind::Succ, 0), u)));
+        result = abstract(Op::Pi, {alpha, relation},
+                          make(Op::Sort, legacy ? u : level(LevelKind::Max, level(LevelKind::Succ, 0), u)));
         break;
     case QuotKind::Mk:
         result = abstract(Op::Pi, {alpha, relation, a}, quotient);

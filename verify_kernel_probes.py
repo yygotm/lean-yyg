@@ -139,7 +139,7 @@ def main():
     dependent = export("UniverseLevelProbes", "applyDependentTail")
     fixtures["dependent-telescope-valid"] = (dependent, 0, "")
     fixtures["dependent-telescope-changed"] = (change_dependent_argument(dependent), 1, "")
-    for case in ("wideGuard", "wideOffset"):
+    for case in ("wideGuard", "wideOffset", "affineLevels"):
         records = export("UniverseLevelProbes", case + "Valid", case + "Changed")
         names = export_names(records)
         definition = names["ScopecheckProbe." + case + "Valid"]
@@ -173,6 +173,7 @@ def main():
         ("natMulStep", "IntegerConversionProbes", "natMulStepValid", False),
         ("natSubStep", "IntegerConversionProbes", "natSubStepValid", False),
         ("pairRoseEta", "NestedConversionProbes", "pairRoseEtaValid", False),
+        ("directRecursor", "NestedConversionProbes", "directRecursorValid", False),
         ("emptyBytes", "LiteralProjectionProbes", "emptyBytesValid", False),
         ("utf8Bytes", "LiteralProjectionProbes", "utf8BytesValid", False),
         ("tagged", "UniverseLevelProbes", "taggedValid", False),

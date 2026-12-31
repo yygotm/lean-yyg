@@ -6,6 +6,9 @@
 #include <iomanip>
 #include <iostream>
 #include <string>
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
 
 namespace arena {
 
@@ -113,6 +116,7 @@ public:
     }
     uint64_t lines = 0, declarations = 0, fast_records = 0, diagnose_line = 0;
     bool fast_json = true;
+    bool check_legacy_inductives = false;
     bool measure_phases = false;
     bool measure_declarations = false;
     std::clock_t kernel_cpu_ticks = 0;
@@ -650,7 +654,7 @@ private:
         return out;
     }
     void inductive(Id data) {
-        if (!renovated) throw Decline("legacy inductive encoding");
+        if (!renovated && !check_legacy_inductives) throw Decline("legacy inductive encoding");
         j.fields(data, {"types", "ctors", "recs"});
         std::vector<Inductive> groups;
         std::vector<Id> owners, owner_records;
@@ -659,9 +663,15 @@ private:
         Id nested_count = 0;
         size_t minors = 0;
         j.array(j.field(data, "types"), [&](Id type) {
-            j.fields(type, {"name", "levelParams", "type", "numParams", "numIndices", "all", "ctors",
-                            "numNested", "isRec", "isUnsafe", "isImpredicative", "isK", "hasProjections",
-                            "hasEta", "hasLargeElim"});
+            if (renovated)
+                j.fields(type, {"name", "levelParams", "type", "numParams", "numIndices", "all", "ctors",
+                                "numNested", "isRec", "isUnsafe", "isImpredicative", "isK", "hasProjections",
+                                "hasEta", "hasLargeElim"});
+            else {
+                j.fields(type, {"name", "levelParams", "type", "numParams", "numIndices", "all", "ctors",
+                                "numNested", "isRec", "isUnsafe", "isReflexive"});
+                static_cast<void>(flag(type, "isReflexive"));
+            }
             if (flag(type, "isUnsafe")) throw Decline("unsafe inductive block");
             Id nested = count(type, "numNested");
             if (groups.empty()) nested_count = nested;
@@ -677,9 +687,9 @@ private:
             constructor_names.push_back(name_list(type, "ctors"));
             minors += constructor_names.back().size();
             groups.push_back({std::move(d), Decl{DeclKind::Axiom, missing, missing, missing, {}}, {}, {},
-                              count(type, "numParams"), count(type, "numIndices"), flag(type, "isImpredicative"),
-                              flag(type, "hasLargeElim"), flag(type, "isRec"), flag(type, "hasProjections"),
-                              flag(type, "hasEta"), flag(type, "isK")});
+                              count(type, "numParams"), count(type, "numIndices"), renovated && flag(type, "isImpredicative"),
+                              renovated && flag(type, "hasLargeElim"), flag(type, "isRec"), renovated && flag(type, "hasProjections"),
+                              renovated && flag(type, "hasEta"), renovated && flag(type, "isK"), missing, !renovated});
         });
         for (Id record : owner_records)
             Json::require(name_list(record, "all") == owners, "wrong inductive owner list");
@@ -715,10 +725,14 @@ private:
             std::vector<Rule> rules;
             j.array(j.field(rec, "rules"), [&](Id node) {
                 j.fields(node, {"ctor", "nfields", "rhs"});
-                rules.push_back({name_id(j.field(node, "ctor")), count(node, "nfields"), expr_id(j.field(node, "rhs"))});
+                rules.push_back({name_id(j.field(node, "ctor")), count(node, "nfields"), expr_id(j.field(node, "rhs")), missing, {}});
             });
             if (owner != by_rec.end()) {
                 auto& group = groups[owner->second];
+                if (!renovated) {
+                    group.k = flag(rec, "k");
+                    group.large_elim = d.params.size() == group.type.params.size() + 1;
+                }
                 Json::require(group.recursor.name == missing && count(rec, "numParams") == group.parameters &&
                               count(rec, "numIndices") == group.indices && flag(rec, "k") == group.k &&
                               (nested_count ? count(rec, "numMinors") >= minors : count(rec, "numMinors") == minors),
@@ -751,7 +765,7 @@ private:
         check_kernel([&] { kernel.check_inductive(std::move(groups), std::move(auxiliaries)); });
     }
     void quotient(Id data) {
-        if (!renovated) throw Decline("legacy quotient encoding");
+        if (!renovated && !check_legacy_inductives) throw Decline("legacy quotient encoding");
         j.fields(data, {"name", "levelParams", "type", "kind"});
         auto kind = j.string(j.field(data, "kind"));
         QuotKind tag;
@@ -761,7 +775,7 @@ private:
         else if (kind == "ind") tag = QuotKind::Ind;
         else throw Invalid("unknown quotient primitive");
         auto d = signature(DeclKind::Axiom, data);
-        check_kernel([&] { kernel.check_quotient(std::move(d), tag); });
+        check_kernel([&] { kernel.check_quotient(std::move(d), tag, !renovated); });
     }
 
     static bool take(std::string_view& tail, std::string_view prefix) {
@@ -808,6 +822,8 @@ private:
 int main(int argc, char* argv[]) {
     bool load_only = false, stats = false, line_reader = false, wide_caches = false;
     size_t progress_every = 0;
+    bool progress_cpu = false;
+    bool progress_work = false;
     std::vector<size_t> phase_checkpoints;
     const char* path = nullptr;
     arena::Export export_file;
@@ -817,6 +833,7 @@ int main(int argc, char* argv[]) {
         else if (arg == "--stats") stats = true;
         else if (arg == "--phase-times") export_file.measure_phases = export_file.kernel.measure_conversion_time = true;
         else if (arg == "--declaration-times") export_file.measure_declarations = true;
+        else if (arg == "--legacy-inductives") export_file.check_legacy_inductives = true;
         else if (arg == "--open-sites") {
             export_file.kernel.measure_open_sites = true;
             export_file.kernel.measure_steps = true;
@@ -840,6 +857,10 @@ int main(int argc, char* argv[]) {
         else if (arg == "--full-walk") export_file.kernel.prune_substitution = false;
         else if (arg == "--uncached") export_file.kernel.memoize_inference = false;
         else if (arg == "--remember-closed-input-types") export_file.kernel.remember_closed_input_types = true;
+        else if (arg == "--profile-closed-input-types") {
+            export_file.kernel.remember_closed_input_types = true;
+            export_file.kernel.profile_closed_input_types = true;
+        }
         else if (arg == "--no-open-cache") export_file.kernel.memoize_open = false;
         else if (arg == "--close-cache") export_file.kernel.memoize_close = true;
         else if (arg == "--no-universe-cache") export_file.kernel.specialize_universes = false;
@@ -852,6 +873,14 @@ int main(int argc, char* argv[]) {
         else if (arg == "--track-eta-dependencies") export_file.kernel.track_eta_dependencies = true;
         else if (arg == "--cache-level-checks") export_file.kernel.cache_level_checks = true;
         else if (arg == "--guard-level-cases") export_file.kernel.guard_level_cases = true;
+        else if (arg == "--rust-level-forms") {
+#ifdef SCOPECHECK_RUST_UNIVERSES
+            export_file.kernel.rust_level_forms = true;
+#else
+            std::cerr << "this build does not include the Rust universe normalizer\n";
+            return 3;
+#endif
+        }
         else if (arg == "--compare-suspended-spines") export_file.kernel.compare_suspended_spines = true;
         else if (arg == "--bounded-spine-search") export_file.kernel.bounded_spine_search = true;
         else if (arg == "--typed-spine-proofs") export_file.kernel.typed_spine_proofs = true;
@@ -985,6 +1014,7 @@ int main(int argc, char* argv[]) {
         else if (arg == "--sequential-beta") export_file.kernel.batch_beta = false;
         else if (arg == "--beta-closures") export_file.kernel.beta_closures = true;
         else if (arg == "--beta-iota-branch") export_file.kernel.beta_iota_branch = true;
+        else if (arg == "--direct-iota") export_file.kernel.direct_iota = true;
         else if (arg == "--fused-beta-substitution") export_file.kernel.fused_beta_substitution = true;
         else if (arg == "--no-beta-retry") export_file.kernel.retry_beta = false;
         else if (arg == "--batch-open-cache") export_file.kernel.memoize_batch_open = true;
@@ -1012,6 +1042,11 @@ int main(int argc, char* argv[]) {
                 return 3;
             }
         }
+        else if (arg == "--progress-cpu") progress_cpu = true;
+        else if (arg == "--progress-work") {
+            progress_cpu = progress_work = true;
+            export_file.kernel.measure_steps = true;
+        }
         else if (arg.starts_with("--diagnose-line=")) {
             auto value = arg.substr(std::string_view("--diagnose-line=").size());
             auto parsed = std::from_chars(value.data(), value.data() + value.size(), export_file.diagnose_line);
@@ -1022,10 +1057,12 @@ int main(int argc, char* argv[]) {
         }
         else if (!path && !arg.starts_with("--")) path = argv[i];
         else {
-            std::cerr << "usage: scopecheck [--load-only] [--stats] [--progress-every=N] [--phase-times] "
-                         "[--declaration-times] [--open-sites] "
+            std::cerr << "usage: scopecheck [--load-only] [--stats] [--progress-every=N] [--progress-cpu] "
+                         "[--progress-work] [--phase-times] "
+                         "[--declaration-times] [--open-sites] [--legacy-inductives] "
                          "[--check-attempts] [--phase-checkpoint=N] [--generic-json] [--full-walk] "
-                         "[--uncached] [--remember-closed-input-types] [--no-open-cache] [--no-universe-cache] "
+                         "[--uncached] [--remember-closed-input-types] [--profile-closed-input-types] "
+                         "[--no-open-cache] [--no-universe-cache] "
                          "[--close-cache] [--diagnose-close-cache] "
                          "[--no-conversion-cache] [--whnf-path-cache] "
                          "[--no-native-nat] [--native-big-nat] [--gmp-nat] [--native-nat-division] "
@@ -1037,7 +1074,8 @@ int main(int argc, char* argv[]) {
                          "[--checked-conversion-inference] [--project-before-beta] [--cache-eta-context-failures] "
                          "[--stable-eta-contexts] [--track-eta-dependencies] [--diagnose-stable-eta-contexts] "
                          "[--diagnose-conversion-matrix] [--diagnose-on-decline] "
-                         "[--cache-level-checks] [--guard-level-cases] [--compare-suspended-spines] [--bounded-spine-search] "
+                         "[--cache-level-checks] [--guard-level-cases] [--rust-level-forms] "
+                         "[--compare-suspended-spines] [--bounded-spine-search] "
                          "[--typed-spine-proofs] [--diagnose-typed-spine-proofs] "
                          "[--reverse-type-comparison] [--share-comparison-binders] [--bidirectional-binders] "
                          "[--no-unbounded-spine-retry] [--proof-aware-k] [--partial-recursor-eta] [--eta-function-results] "
@@ -1047,7 +1085,7 @@ int main(int argc, char* argv[]) {
                          "[--no-wide-retry] [--recursive-proof-types] [--eta-proof-fields] [--recheck-eta-field-types] "
                          "[--prefer-proof-conversion] "
                          "[--no-eta-proof-field-retry] [--no-recursive-proof-retry] "
-                         "[--sequential-iota] [--sequential-beta] [--beta-closures] [--beta-iota-branch] "
+                         "[--sequential-iota] [--sequential-beta] [--beta-closures] [--beta-iota-branch] [--direct-iota] "
                          "[--fused-beta-substitution] [--no-beta-retry] "
                          "[--batch-open-cache] [--batch-open-after=N] [--fused-open-cache] [--trim-batch-open] "
                          "[--batch-infer-application] [--no-intern-temporary] "
@@ -1080,7 +1118,8 @@ int main(int argc, char* argv[]) {
     const auto start = std::chrono::steady_clock::now();
     try {
         if (wide_caches) export_file.kernel.enable_wide_caches();
-        auto cpu_start = export_file.measure_phases || export_file.measure_declarations ? std::clock() : std::clock_t{};
+        auto cpu_start = progress_cpu || export_file.measure_phases || export_file.measure_declarations
+                         ? std::clock() : std::clock_t{};
         auto print_phases = [&] {
             auto cpu_end = std::clock();
             if (cpu_start == std::clock_t(-1) || cpu_end == std::clock_t(-1)) {
@@ -1103,7 +1142,25 @@ int main(int argc, char* argv[]) {
             export_file.line(line, load_only);
             if (export_file.lines == next_progress) {
                 std::cerr << (load_only ? "parsed_lines=" : "checked_lines=") << export_file.lines
-                          << " declarations=" << export_file.declarations << '\n';
+                          << " declarations=" << export_file.declarations;
+                if (progress_cpu) {
+                    auto cpu_now = std::clock();
+                    if (cpu_start != std::clock_t(-1) && cpu_now >= cpu_start)
+                        std::cerr << " cpu=" << static_cast<double>(cpu_now - cpu_start) / CLOCKS_PER_SEC;
+                    std::cerr << " eta_cutoffs=" << export_file.kernel.eta_cycle_cutoffs
+                              << " sequential_retries=" << export_file.kernel.sequential_retries
+                              << " reused_temporary=" << export_file.kernel.reused_temporary;
+#ifdef __linux__
+                    rusage usage{};
+                    if (getrusage(RUSAGE_SELF, &usage) == 0) std::cerr << " max_rss_kib=" << usage.ru_maxrss;
+#endif
+                }
+                if (progress_work) {
+                    std::cerr << " generated_temporary=" << export_file.kernel.measured_temporary_nodes;
+                    for (size_t j = 0; j < arena::Kernel::work_names.size(); ++j)
+                        std::cerr << ' ' << arena::Kernel::work_names[j] << '=' << export_file.kernel.measured_steps[j];
+                }
+                std::cerr << '\n';
                 next_progress += progress_every;
             }
             if (phase_checkpoint != phase_checkpoints.end() && export_file.lines == *phase_checkpoint) {
@@ -1114,6 +1171,8 @@ int main(int argc, char* argv[]) {
                 for (size_t j = 0; j < arena::Kernel::work_names.size(); ++j)
                     std::cerr << ' ' << arena::Kernel::work_names[j] << '=' << export_file.kernel.measured_steps[j];
                 std::cerr << " reused_temporary=" << export_file.kernel.reused_temporary
+                          << " generated_temporary=" << export_file.kernel.measured_temporary_nodes
+                          << " eta_cutoffs=" << export_file.kernel.eta_cycle_cutoffs
                           << " sequential_retries=" << export_file.kernel.sequential_retries << '\n';
                 export_file.kernel.print_check_attempts(std::cerr);
                 ++phase_checkpoint;
@@ -1139,6 +1198,14 @@ int main(int argc, char* argv[]) {
             auto total = export_file.kernel.measured_steps[static_cast<size_t>(arena::Kernel::Work::Open)];
             std::cerr << " other=" << total - attributed << " total=" << total << '\n';
         }
+        if (export_file.kernel.profile_closed_input_types) {
+            const auto& profile = export_file.kernel.closed_input_profile;
+            std::cerr << "closed_input_profile unique=" << profile.unique << " repeat_declaration=" << profile.repeat_declaration
+                      << " payload_bytes=" << profile.payload_bytes << " unmeasured_payloads=" << profile.unmeasured_payloads
+                      << " gap_at_most_32=" << profile.declaration_gaps[0] << " gap_at_most_1024=" << profile.declaration_gaps[1]
+                      << " gap_over_1024=" << profile.declaration_gaps[2]
+                      << " inclusive_repeat_cpu=" << static_cast<double>(profile.repeat_cpu) / CLOCKS_PER_SEC << '\n';
+        }
         if (stats || load_only) {
             auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             std::cerr << "lines=" << export_file.lines << " declarations=" << export_file.declarations
@@ -1150,6 +1217,7 @@ int main(int argc, char* argv[]) {
                       << " reused_open=" << export_file.kernel.reused_open
                       << " reused_close=" << export_file.kernel.reused_close
                       << " reused_universes=" << export_file.kernel.reused_universes
+                      << " rust_level_forms=" << export_file.kernel.rustic_level_forms
                       << " reused_conversion=" << export_file.kernel.reused_conversion
                       << " native_nat_steps=" << export_file.kernel.native_nat_steps
                       << " native_big_nat_steps=" << export_file.kernel.native_big_nat_steps
@@ -1161,6 +1229,7 @@ int main(int argc, char* argv[]) {
                       << " native_nat_mask=" << export_file.kernel.native_flags()
                       << " congruent_before_unfold=" << export_file.kernel.congruent_before_unfold
                       << " simultaneous_iota=" << export_file.kernel.simultaneous_iota
+                      << " direct_iota_steps=" << export_file.kernel.direct_iota_steps
                       << " simultaneous_beta=" << export_file.kernel.simultaneous_beta
                       << " sequential_retries=" << export_file.kernel.sequential_retries
                       << " numeric_head_retries=" << export_file.kernel.numeric_head_retries

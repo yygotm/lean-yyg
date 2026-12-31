@@ -200,6 +200,19 @@ inline void Kernel::check_inductive_once(std::vector<Inductive> groups, std::vec
     Id universe = families.front().universe;
     bool prop = level_equal(universe, 0);
     Id one = level(LevelKind::Succ, 0);
+    bool legacy_singleton_elimination = group.legacy && group.large_elim &&
+                                        !level_equal(level(LevelKind::Max, one, universe), universe);
+    if (group.legacy) {
+        // Format 3.1 omits the flags. Infer the conservative projection and
+        // eta rules here from the checked family and constructor shape. The
+        // checks below still certify the elimination and computation rules.
+        for (auto& member : groups) {
+            member.impredicative = prop && !member.large_elim;
+            member.projections = !member.impredicative && groups.size() == 1 && member.indices == 0 &&
+                                 member.constructors.size() == 1 && !member.recursive;
+            member.eta = member.projections;
+        }
+    }
     Json::require(!group.impredicative || prop, "impredicative inductive outside Prop");
 
     auto mentions_block = [&](Id expression) {
@@ -343,6 +356,7 @@ inline void Kernel::check_inductive_once(std::vector<Inductive> groups, std::vec
         std::vector<RecursiveField> recursive_fields;
         std::vector<Id> result_indices;
         std::vector<FieldSort> field_sorts;
+        std::vector<Id> legacy_data_fields;
     };
     std::vector<CheckedConstructor> constructors;
     std::vector<size_t> starts;
@@ -415,10 +429,13 @@ inline void Kernel::check_inductive_once(std::vector<Inductive> groups, std::vec
             for (Id idx : field_indices)
                 if (mentions_block(idx)) throw Decline("recursive occurrence in an index");
             Id field_sort = sort_of(binder.a, 0);
-            Json::require(group.impredicative || level_equal(level(LevelKind::Max, field_sort, universe), universe),
+            Json::require(group.impredicative || (group.legacy && prop) ||
+                          level_equal(level(LevelKind::Max, field_sort, universe), universe),
                           "constructor universe exceeds result sort");
             if (groups[owner].eta) checked.field_sorts.push_back(levels[field_sort].sort);
             checked.fields.push_back(local(parameter_domain(binder.a)));
+            if (legacy_singleton_elimination && !level_equal(field_sort, 0))
+                checked.legacy_data_fields.push_back(checked.fields.back());
             if (direct_recursion)
                 checked.recursive_fields.push_back({checked.fields.back(), field_family, std::move(field_arguments),
                                                      std::move(field_indices)});
@@ -454,9 +471,24 @@ inline void Kernel::check_inductive_once(std::vector<Inductive> groups, std::vec
     Json::require(!group.k || (groups.size() == 1 && prop && !group.impredicative && constructors.size() == 1 &&
                               constructors.front().fields.empty()), "invalid K-like flag");
     bool always_data = level_equal(level(LevelKind::Max, one, universe), universe);
-    Json::require(!group.large_elim || (!group.impredicative &&
-                  (always_data || (groups.size() == 1 && (constructors.empty() || group.eta || group.k)))),
-                  "invalid large elimination flag");
+    if (group.legacy) {
+        // The old kernel permits singleton elimination when every data field
+        // already occurs as an explicit index of the returned family.
+        if (legacy_singleton_elimination) {
+            bool singleton = groups.size() == 1 && constructors.size() <= 1;
+            if (singleton && !constructors.empty()) {
+                const auto& ctor = constructors.front();
+                singleton = std::all_of(ctor.legacy_data_fields.begin(), ctor.legacy_data_fields.end(), [&](Id field) {
+                    return std::find(ctor.result_indices.begin(), ctor.result_indices.end(), field) != ctor.result_indices.end();
+                });
+            }
+            Json::require(singleton, "invalid legacy large elimination");
+        }
+    } else {
+        Json::require(!group.large_elim || (!group.impredicative &&
+                      (always_data || (groups.size() == 1 && (constructors.empty() || group.eta || group.k)))),
+                      "invalid large elimination flag");
+    }
     auto offset = static_cast<size_t>(group.large_elim);
     Json::require(rec.params.size() == type.params.size() + offset &&
                   std::equal(type.params.begin(), type.params.end(), rec.params.begin() + offset),
@@ -490,7 +522,7 @@ inline void Kernel::check_inductive_once(std::vector<Inductive> groups, std::vec
     for (const auto& member : groups)
         rec_fns.push_back(apply_all(make(Op::Const, member.recursor.name, rec_args, static_cast<Id>(rec.params.size())), prefix));
     for (size_t owner = 0; owner < groups.size(); ++owner) {
-        const auto& member = groups[owner];
+        auto& member = groups[owner];
         const auto& family = families[owner];
         Id major = local(family.term);
         auto binders = prefix;
@@ -498,11 +530,12 @@ inline void Kernel::check_inductive_once(std::vector<Inductive> groups, std::vec
         binders.push_back(major);
         if (!same_shape(member.recursor.type, abstract(Op::Pi, binders, motive_at(owner, family.indices, major)), 0))
             throw Decline("recursor type differs from derived telescope");
-        Json::require(member.rules.size() == (member.large_elim ? member.constructors.size() : 0),
+        bool exports_rules = group.legacy || member.large_elim;
+        Json::require(member.rules.size() == (exports_rules ? member.constructors.size() : 0),
                       "wrong recursor rule count");
         for (size_t i = 0; i < member.rules.size(); ++i) {
             size_t slot = starts[owner] + i;
-            const auto& rule = member.rules[i];
+            auto& rule = member.rules[i];
             const auto& checked = constructors[slot];
             Json::require(rule.ctor == member.constructors[i].decl.name && rule.fields == checked.fields.size(),
                           "recursor rule does not match constructor");
@@ -515,6 +548,19 @@ inline void Kernel::check_inductive_once(std::vector<Inductive> groups, std::vec
             rhs_binders.insert(rhs_binders.end(), checked.fields.begin(), checked.fields.end());
             if (!same_shape(rule.rhs, abstract(Op::Lam, rhs_binders, rhs), 0))
                 throw Decline("recursor rule differs from derived computation");
+            if (direct_iota && owner < declared && member.indices == 0 &&
+                std::all_of(checked.recursive_fields.begin(), checked.recursive_fields.end(), [&](const RecursiveField& field) {
+                    return field.family == owner && field.arguments.empty() && field.indices.empty();
+                })) {
+                // The reconstructed RHS uses this minor and same-recursor
+                // calls with the unchanged prefix. Record only field positions.
+                rule.direct_minor = static_cast<Id>(parameters.size() + groups.size() + slot);
+                for (const auto& field : checked.recursive_fields) {
+                    auto found = std::find(checked.fields.begin(), checked.fields.end(), field.local);
+                    Json::require(found != checked.fields.end(), "checked recursion lost its field");
+                    rule.direct_recursive_fields.push_back(static_cast<Id>(found - checked.fields.begin()));
+                }
+            }
         }
     }
     const auto& indices = families.front().indices;
@@ -735,16 +781,36 @@ inline Id Kernel::reduce_iota(Id fn, Id arg, unsigned depth, bool delta) {
     auto ctor = terms[major];
     const auto& rules = reduction.rules;
     size_t num_params = reduction.parameters;
+    auto rule = rules.end();
+    if (ctor.op == Op::Const)
+        rule = std::find_if(rules.begin(), rules.end(), [&](const Rule& r) { return r.ctor == ctor.a; });
+    bool concrete = rule != rules.end() && fields.size() == reduction.constructor_parameters + rule->fields;
+    if (direct_iota && concrete && rule->direct_minor != missing) {
+        static_cast<void>(constant(rec));
+        Id cursor = fn;
+        for (size_t at = count - 1; at > rule->direct_minor; --at) {
+            step(depth, Work::Iota);
+            cursor = terms[cursor].a;
+        }
+        Id result = terms[cursor].b;
+        for (size_t i = rule->fields; i > 0; --i) {
+            step(depth, Work::Iota);
+            result = apply(result, fields[i - 1]);
+        }
+        for (Id field : rule->direct_recursive_fields) {
+            step(depth, Work::Iota);
+            result = apply(result, apply(fn, fields[rule->fields - 1 - field]));
+        }
+        ++direct_iota_steps;
+        return result;
+    }
     Id original_fn = fn;
     std::vector<Id> prefix(reduction.prefix);
     for (size_t i = count; i > 0; --i) {
         if (i <= reduction.prefix) prefix[i - 1] = terms[fn].b;
         fn = terms[fn].a;
     }
-    auto rule = rules.end();
-    if (ctor.op == Op::Const)
-        rule = std::find_if(rules.begin(), rules.end(), [&](const Rule& r) { return r.ctor == ctor.a; });
-    if (rule == rules.end() || fields.size() != reduction.constructor_parameters + rule->fields) {
+    if (!concrete) {
         if (reduction.eta_family != missing) {
             if (reduction.check_eta_major) {
                 if (!delta) return missing;

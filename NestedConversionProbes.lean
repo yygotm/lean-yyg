@@ -45,4 +45,14 @@ theorem pairRoseEtaValid (pair : Bool × PairRose) :
 axiom pairRoseEtaChanged (pair : Bool × PairRose) :
     pairRoseWeight (.branch pair) = pairRoseWeight pair.2 + 2
 
+inductive ChoiceTree where
+  | leaf (value : Nat)
+  | fork (left right : ChoiceTree)
+
+noncomputable def chooseLeft (tree : ChoiceTree) : Nat :=
+  ChoiceTree.rec (motive := fun _ => Nat) (fun value => value) (fun _ _ left _ => left) tree
+
+theorem directRecursorValid : chooseLeft (.fork (.leaf 7) (.leaf 13)) = 7 := rfl
+axiom directRecursorChanged : chooseLeft (.fork (.leaf 7) (.leaf 13)) = 13
+
 end ScopecheckProbe
