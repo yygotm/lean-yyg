@@ -374,9 +374,11 @@ public:
                       (declaration.value == missing || terms[declaration.value].loose == 0),
                       "unbound de Bruijn index in a declaration");
         first_failure = AttemptFailure::Count;
-        if (!prefer_proof_conversion || (recursive_proof_types && eta_proof_fields) ||
-            (!check_preferred_proofs(declaration) &&
-             !(prioritize_retries && check_priority_retries(declaration)))) check_default_body(declaration);
+        const bool preferred = prefer_proof_conversion && !(recursive_proof_types && eta_proof_fields);
+        if (!preferred || !check_preferred_proofs(declaration)) {
+            if (!preferred || !prioritize_retries || !check_priority_retries(declaration))
+                check_default_body(declaration);
+        }
         Id name = declaration.name;
         if (retry_held_arithmetic && declaration.kind == DeclKind::Def)
             declaration.nat_iteration_arity = nat_iterator_arity(declaration);
@@ -436,7 +438,19 @@ private:
             }
             return false;
         }
-        if (batch_beta && retry_beta && retry_recursive_proof_types) {
+        // An open arithmetic expression may need only a congruence check.
+        // Try that before paying for the larger proof and WHNF budgets.
+        if (retry_held_arithmetic && hold_numeric_head && native_flags()) {
+            struct RestoreBudget {
+                unsigned& current;
+                unsigned saved;
+                ~RestoreBudget() { current = saved; }
+            } restore{work_budget, work_budget};
+            work_budget = std::min(work_budget, 250'000u);
+            if (check_with_restricted_reduction(declaration, true, false, false)) return true;
+        }
+        if (!batch_beta || !retry_beta || !retry_recursive_proof_types) return false;
+        {
             struct Restore {
                 Kernel& kernel;
                 bool types;
@@ -445,6 +459,7 @@ private:
                     kernel.recursive_proof_types = types;
                 }
             } restore{*this, recursive_proof_types};
+            ++sequential_retries;
             batch_beta = false;
             recursive_proof_types = true;
             try {
@@ -455,7 +470,7 @@ private:
             } catch (const Invalid&) {
                 return false;
             }
-        } else return false;
+        }
         if (proof_retry_budget && check_with_proof_budget(declaration)) return true;
         return retry_scoped_whnf && scoped_retry_budget && !defer_scoped_whnf &&
                check_with_scoped_whnf_retry(declaration);
@@ -820,6 +835,7 @@ public:
     Profile replay(const Decl& declaration, bool grouped, bool proof_types, bool proof_fields, bool early_proofs,
                    bool binary_inputs, unsigned diagnostic_budget) {
         ensure_fresh(declaration.name);
+        first_failure = AttemptFailure::Count;
         Profile profile;
         bool saved_batch = batch_beta, saved_bytes = bytes_certified, saved_string = string_certified;
         bool saved_proofs = recursive_proof_types;
