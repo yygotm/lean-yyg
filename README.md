@@ -688,6 +688,34 @@ CSLib `8279282593a9c0903f6632ff173309b06808747f` は公式と同じSHA-256 `03c6
 
 con-lecheの公式SHA-256は `18657ec210a349c4d817057beba0a827c10dcb23c500e79787fa3f1cf4e5c468`。最初の全入力検査は3,587,880行目の `ConLeche.Json.unescape_sound` で深さ上限に達した。443,320行の依存閉包を固定Leanは受理し、Scopecheckも遅延展開の再試行を加えて受理した。全入力で遅延展開を有効にした検査はその宣言を越え、3,798,263行目の `ConLeche.Frontend.scanBinderInfo_agrees` で作業量上限に達した。次の停止宣言の519,623行の依存閉包は固定Leanが受理し、Scopecheckは有限判定で約413万の一括代入workを記録した。ログは `profile/con-leche-depth/` と `profile/con-leche-work/`。[公式con-leche入力](https://github.com/leanprover/lean-kernel-arena/blob/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/tests/con-leche.yaml)
 
+### 全体の失敗試行と代表入力
+
+固定Mathlibの全820,355宣言を受理した計測で、宣言単位のCPU時間と試行結果を同時に記録した。全体CPU 983.62秒、壁時計983.70秒、最大RSS 2,512,744 KiB。型検査試行の内訳は受理545.60秒、失敗416.82秒（43.3%）。失敗のうち作業量上限330.45秒、深さ上限40.27秒、型変換の未決46.10秒。CPU 8・15 GiBでの診断用計測。ログは `profile/heavy-declaration-windows/mathlib.*`。
+
+| 区間（百万行） | 受理した試行のCPU秒 | 失敗した試行のCPU秒 | 最大CPUの宣言 |
+|---|---:|---:|---|
+| 20–30 | 36.65 | 62.22 | `CategoryTheory.Limits.colimitLimitToLimitColimit_surjective` |
+| 40–50 | 37.55 | 54.69 | `Std.Tactic.BVDecide.BVExpr.bitblast.goCache_Inv_of_Inv._mutual` |
+| 70–80 | 71.92 | 117.78 | `AlgebraicGeometry.isIso_pushoutSection_of_iSup_eq` |
+| 80–90 | 42.50 | 79.55 | `String.fromUTF8Lossy_surrogate_append._proof_1_10` |
+
+四区間の上位3宣言ずつを固定Leanで別々に輸出し、12件の依存閉包のSHA-256を `profile/heavy-declaration-windows/inputs/inputs.json` に記録した。入力を切り出して測った秒数は、全入力のチェックポイントの差分とは別の値。比較には同一の閉包・Linuxコア・メモリ上限を用いる。
+
+70–80百万行に含まれるSmoothの依存閉包では、一括代入キャッシュに64節のしきい値を付け、基準と4,096枠・65,536枠を各2回交互に計測した。CPU中央値は7.46秒、6.86秒、6.95秒。診断では一括代入1回の最大workが1,400,203から2,286、2,278になった。キャッシュ衝突は4,096枠で42,931回、65,536枠で2,611回。ログは `profile/batch-cache-heavy/`。
+
+四区間の最重宣言の依存閉包は、Scopecheck、固定Lean、公開実行ファイルのlean-meatがすべて受理した。下表はLinux CPU 8で入力SHAと15 GiBの実行枠を揃えたCPU秒。Scopecheckとlean-meatは各2回の中央値、固定Leanは各1回。
+
+| 元の区間（百万行） | Scopecheck | 固定Lean | lean-meat |
+|---|---:|---:|---:|
+| 20–30 | 22.78 | 0.67 | 0.565 |
+| 40–50 | 35.76 | 5.54 | 1.17 |
+| 70–80 | 35.68 | 13.58 | 2.005 |
+| 80–90 | 19.11 | 0.48 | 0.54 |
+
+20–30と40–50の代表では、100万workでの先行試行と直前の成功履歴で得られた値は、基準の2回の実測幅とほぼ重なった。70–80の代表では、一括代入キャッシュの4,096枠で40.11秒、65,536枠で40.82秒、適用列を先に照合する試作で37.34秒だった。別の同一CPU比較で代入結果を呼び出し単位で再利用すると、44.68秒から43.86秒になった。80–90の代表では段階展開が保留、順位付き展開が20.50秒で受理した。ログは `profile/heavy-declaration-windows/`。
+
+参考として、既存の `--iterative-application` を小規模パックの検査開始から有効にした構成は、正例244件受理・14件保留、反例155件拒否・80件保留、誤判定・時間切れ0件だった。追加受理は `folded-constant-first`、`folded-constant-last`、`unroll-versus-evaluate`。この構成の全Mathlib計測は未実施。ログは `profile/iterative-application-suite/corpus.json`。
+
 ### 同一ArenaデプロイでのMathlib全体
 
 公式結果を2026/12/31 17:43 JST公開の revision `cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8` から取得した。命令数のGは10億、Tは1兆。Arenaの順位表は60億命令あたり1仮想秒で表示する。Scopecheck接頭辞のローカル計測値との倍率は算出していない。[公式順位表と計測方式](https://arena.lean-lang.org/)
