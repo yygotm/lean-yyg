@@ -626,6 +626,8 @@ ScopecheckのCPU時間は同じバイナリの従来設定から55.84%減った�
 
 `--legacy-inductives` は3.1.0形式の帰納型・商型について、旧形式の署名、消去条件、リカーサの規則を組み立て直して照合する。公式Reachabilityは338,705行まで通過し、338,706行の `Bench.Arena.path_reachable._proof_1` で作業量上限に達した。最初の旧リカーサから規則を1つ削除した変異は拒否した。ログは `profile/shared-telescope-and-reachability/`。[Lean 4.34.1の帰納型規則](https://github.com/leanprover/lean4/blob/v4.34.1/src/kernel/inductive.cpp) · [同版の商型署名](https://github.com/leanprover/lean4/blob/v4.34.1/src/kernel/quot.cpp)
 
+Arena起動経路で再検査した公式Reachabilityも、同じ338,706行で保留した。初回は深さ上限、反復代入を使った再検査は作業量上限だった。2回を含むCPU時間は35.36秒、最大RSSは414,476 KiB。ログは `profile/arena-entrypoint/reachability.*`。
+
 `--direct-iota` は、規則の型と右辺を検査した添字なしのリカーサで、対応する分岐にコンストラクタのフィールドと同じリカーサへの再帰呼び出しを直接渡す。高階の再帰や相互再帰で呼び出す型が変わる場合は、検査済みの右辺を代入する既存経路を使う。Rustの `--rust-level-forms` は、非負整数の宇宙レベルを最大値と後続からなる式として比較する。条件付きの `imax` は既存の判定に委ねる。独立48件の照合を通過し、宇宙の係数を変えた反例と再帰フィールドの結果を差し替えた反例を固定LeanとScopecheckが拒否した。固定先頭2,325,731行の各2回では、基準4.64秒、両方式の併用4.62秒。採点用の構成には加えていない。ログは `profile/direct-iota-and-rust/`。
 
 ```sh
@@ -728,6 +730,8 @@ Navier–Stokes/Eulerの入力は `f9e8bc5b38b6e212696e8a30e3e91517af887bbd` と
 
 代入対象に実際に現れる自由変数だけを再利用キーに含める試作も、同一バイナリ・Linux CPU 8・15 GiBの枠で各構成2回ずつ比較した。70–80百万行の代表はCPU中央値44.75秒から45.67秒、80–90百万行の代表は21.87秒から21.34秒。全試行で受理した。前者では105,921回の再利用があっても遅くなったため、採用を見送った。ログは `profile/sparse-batch-substitution/`。
 
+一時項キャッシュの命中時に適用の頭部を再計算しない試作は、80–90百万行の代表を2回とも依存閉包の136,439行目で保留した。基準版は2回とも受理したため、通常構成への採用は見送った。ログは `profile/lazy-application-head/`。
+
 `--early-typed-proofs --typed-spine-proofs` を併用した構成も四区間の代表を受理した。20–30百万行の代表では、各2回のCPU中央値が27.50秒から22.62秒。正負493件すべてで基準版と同じ判定を返し、固定Leanで確認した独立51件は26件受理・7件拒否・18件保留で基準版と一致した。全体では、同一バイナリ・Linux CPU 10・15 GiB枠で、両フラグを外したCPU 1,092.81秒から1,133.91秒へ3.8%増えた。両構成で固定Mathlib全体を受理した。最大RSSは基準2,506,088 KiB、併用2,506,760 KiB。通常の検査構成への採用は見送った。ログは `profile/heavy-declaration-windows/typed-proof-bench/` と `profile/window-diagnostics-clean/`。
 
 参考として、既存の `--iterative-application` を小規模パックの検査開始から有効にした構成は、正例244件受理・14件保留、反例155件拒否・80件保留、誤判定・時間切れ0件だった。追加受理は `folded-constant-first`、`folded-constant-last`、`unroll-versus-evaluate`。この構成の全Mathlib計測は未実施。ログは `profile/iterative-application-suite/corpus.json`。
@@ -738,7 +742,11 @@ GCC 15.2で `-fprofile-generate` と `-fprofile-use` を使い、Scopecheck自�
 
 再現する場合は `verify_kernel_probes.py` で独立入力を生成する。GMP対応ビルドに `-fprofile-generate=/absolute/path/to/gcda` を加え、その入力を検査させる。次に同じ出力パスを使い、そのフラグを `-fprofile-use=/absolute/path/to/gcda -Werror=missing-profile -fprofile-correction` に置き換えて再ビルドする。計測したバイナリのSHA-256は `9bc037297a737c0b08ce90265bfcf7773a5831b19eb3acc686d95089a4fbb93b`。
 
-固定Mathlib先頭461,789行（SHA-256 `863143e506fe8b1c1ddca997fb28daac008b808dff2ac90a867cd3628ec5c2c8`）では、Callgrindの命令参照数が4,327,265,545から3,427,386,217に減った（20.8%減）。両方とも受理した。これは同じ短い入力を使う計測器上での比較で、Arenaが記録する全体命令数とは別の値。ログは `profile/independent-profile-compiler/`。
+固定Mathlib先頭461,789行（SHA-256 `863143e506fe8b1c1ddca997fb28daac008b808dff2ac90a867cd3628ec5c2c8`）では、Callgrindの命令参照数が4,327,265,545から3,427,386,217に減った（20.8%減）。同じコアとCallgrindで同じ入力を検査した固定Leanは8,747,769,359命令参照だった。全構成が受理した。これは同じ短い入力を使う計測器上での比較で、Arenaが記録する全体命令数とは別の値。ログは `profile/independent-profile-compiler/`。
+
+固定Mathlib全118,667,316行・820,355宣言も、Linux CPU 10・15 GiB枠で両ビルドが受理した。基準版からPGO版へのCPU時間は1,092.81秒から948.25秒（144.56秒・13.2%減）、壁時計は1,092.88秒から948.37秒、最大RSSは2,506,088 KiBから2,506,120 KiB。入力、ソース、GMPライブラリ、検査設定を揃え、各構成を1回ずつ計測した。検査カウンタも一致した。Arena起動経路からの小規模493件は、基準版とPGO版で個別の判定がすべて一致した。ログは `profile/window-diagnostics-clean/base-mathlib.*` と `profile/independent-profile-compiler/`。
+
+同じ固定Mathlib全体を、同じLinux CPU 10・15 GiB枠で、公開手順でビルドしたlean-meatにも通した。CPU 69.98秒、壁時計70.08秒、最大RSS 14,192,928 KiBで受理した。この同一コアの比較ではScopecheckのPGO版がCPU時間で約13.55倍。両者について公式Arena方式の命令数を比較できるローカル計測は未実施。ログは `profile/independent-profile-compiler/lean-meat-mathlib.*`。[lean-meatの公式Mathlib結果](https://arena.lean-lang.org/run/lean-meat/mathlib/)
 
 ### 同一ArenaデプロイでのMathlib全体
 
