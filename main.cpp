@@ -92,12 +92,32 @@ public:
     void print_declaration_times(std::clock_t total_ticks) {
         if (declaration_times.empty()) return;
         auto seconds = [](std::clock_t ticks) { return static_cast<double>(ticks) / CLOCKS_PER_SEC; };
+        auto busiest_first = [](const DeclarationTime& a, const DeclarationTime& b) {
+            return a.ticks == b.ticks ? a.line < b.line : a.ticks > b.ticks;
+        };
+        constexpr uint64_t window = 10'000'000;
+        for (auto first = declaration_times.begin(); first != declaration_times.end();) {
+            uint64_t from = (first->line - 1) / window * window + 1;
+            uint64_t through = from + window - 1;
+            auto last = first;
+            std::clock_t ticks = 0;
+            while (last != declaration_times.end() && last->line <= through) {
+                ticks += last->ticks;
+                ++last;
+            }
+            auto count = last - first;
+            auto top = first + std::min<decltype(count)>(10, count);
+            std::partial_sort(first, top, last, busiest_first);
+            std::cerr << "declaration_window from_line=" << from << " through_line=" << std::min(through, lines)
+                      << " count=" << count << " check_cpu=" << seconds(ticks) << '\n';
+            for (auto it = first; it != top; ++it)
+                std::cerr << "window_declaration from_line=" << from << " line=" << it->line
+                          << " cpu=" << seconds(it->ticks) << '\n';
+            first = last;
+        }
         size_t counted = declaration_times.size();
         size_t limit = std::min<size_t>(1000, counted);
-        std::partial_sort(declaration_times.begin(), declaration_times.begin() + limit, declaration_times.end(),
-                          [](const DeclarationTime& a, const DeclarationTime& b) {
-                              return a.ticks == b.ticks ? a.line < b.line : a.ticks > b.ticks;
-                          });
+        std::partial_sort(declaration_times.begin(), declaration_times.begin() + limit, declaration_times.end(), busiest_first);
         std::cerr << "declaration_profile count=" << counted << " check_cpu=" << seconds(declaration_cpu_ticks)
                   << " process_cpu=" << seconds(total_ticks) << '\n';
         std::clock_t sum = 0;
@@ -839,6 +859,7 @@ int main(int argc, char* argv[]) {
             export_file.kernel.measure_steps = true;
         }
         else if (arg == "--check-attempts") export_file.kernel.measure_check_attempts = true;
+        else if (arg == "--application-prefix-stats") export_file.kernel.measure_application_prefixes = true;
         else if (arg.starts_with("--phase-checkpoint=")) {
             auto value = arg.substr(std::string_view("--phase-checkpoint=").size());
             size_t line = 0;
@@ -1024,6 +1045,20 @@ int main(int argc, char* argv[]) {
         else if (arg == "--fused-beta-substitution") export_file.kernel.fused_beta_substitution = true;
         else if (arg == "--no-beta-retry") export_file.kernel.retry_beta = false;
         else if (arg == "--batch-open-cache") export_file.kernel.memoize_batch_open = true;
+        else if (arg == "--batch-visit-stats") {
+            export_file.kernel.measure_batch_calls = true;
+            export_file.kernel.measure_steps = true;
+        }
+        else if (arg.starts_with("--batch-cache-bits=")) {
+            auto value = arg.substr(std::string_view("--batch-cache-bits=").size());
+            unsigned bits = 0;
+            auto parsed = std::from_chars(value.data(), value.data() + value.size(), bits);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || bits < 12 || bits > 18) {
+                std::cerr << "expected 12 to 18 bits for the batch substitution cache\n";
+                return 3;
+            }
+            export_file.kernel.batch_open_cache_bits = bits;
+        }
         else if (arg.starts_with("--batch-open-after=")) {
             auto value = arg.substr(std::string_view("--batch-open-after=").size());
             unsigned threshold = 0;
@@ -1066,7 +1101,8 @@ int main(int argc, char* argv[]) {
             std::cerr << "usage: scopecheck [--load-only] [--stats] [--progress-every=N] [--progress-cpu] "
                          "[--progress-work] [--phase-times] "
                          "[--declaration-times] [--open-sites] [--legacy-inductives] "
-                         "[--check-attempts] [--phase-checkpoint=N] [--generic-json] [--full-walk] "
+                         "[--check-attempts] [--phase-checkpoint=N] [--application-prefix-stats] "
+                         "[--generic-json] [--full-walk] "
                          "[--uncached] [--remember-closed-input-types] [--profile-closed-input-types] "
                          "[--no-open-cache] [--no-universe-cache] "
                          "[--close-cache] [--diagnose-close-cache] "
@@ -1096,7 +1132,8 @@ int main(int argc, char* argv[]) {
                          "[--no-eta-proof-field-retry] [--no-recursive-proof-retry] "
                          "[--sequential-iota] [--sequential-beta] [--beta-closures] [--beta-iota-branch] [--direct-iota] "
                          "[--fused-beta-substitution] [--no-beta-retry] "
-                         "[--batch-open-cache] [--batch-open-after=N] [--fused-open-cache] [--trim-batch-open] "
+                         "[--batch-open-cache] [--batch-open-after=N] [--batch-cache-bits=N] [--batch-visit-stats] "
+                         "[--fused-open-cache] [--trim-batch-open] "
                          "[--batch-infer-application] [--no-intern-temporary] "
                          "[--early-proof-comparison] [--early-typed-proofs] [--erase-annotations] "
                          "[--no-share-universes] [--line-reader] [--diagnose-line=N] "
@@ -1170,6 +1207,10 @@ int main(int argc, char* argv[]) {
                         std::cerr << ' ' << arena::Kernel::work_names[j] << '=' << export_file.kernel.measured_steps[j];
                 }
                 std::cerr << '\n';
+                if (progress_work && export_file.kernel.measure_check_attempts) {
+                    std::cerr << "check_attempt_checkpoint lines=" << export_file.lines << '\n';
+                    export_file.kernel.print_check_attempts(std::cerr);
+                }
                 next_progress += progress_every;
             }
             if (phase_checkpoint != phase_checkpoints.end() && export_file.lines == *phase_checkpoint) {
@@ -1207,6 +1248,11 @@ int main(int argc, char* argv[]) {
             auto total = export_file.kernel.measured_steps[static_cast<size_t>(arena::Kernel::Work::Open)];
             std::cerr << " other=" << total - attributed << " total=" << total << '\n';
         }
+        export_file.kernel.print_batch_calls(std::cerr);
+        if (export_file.kernel.measure_application_prefixes)
+            std::cerr << "application_prefix_checks=" << export_file.kernel.application_prefix_checks
+                      << " application_prefix_type_checks=" << export_file.kernel.application_prefix_type_checks
+                      << " application_prefix_type_successes=" << export_file.kernel.application_prefix_type_successes << '\n';
         if (export_file.kernel.profile_closed_input_types) {
             const auto& profile = export_file.kernel.closed_input_profile;
             std::cerr << "closed_input_profile unique=" << profile.unique << " repeat_declaration=" << profile.repeat_declaration
@@ -1259,6 +1305,7 @@ int main(int argc, char* argv[]) {
         if (export_file.kernel.measure_check_attempts) export_file.kernel.print_check_attempts(std::cerr);
         return load_only ? 2 : 0;
     } catch (const arena::DiagnosticComplete&) {
+        export_file.kernel.print_batch_calls(std::cerr);
         return 2;
     } catch (const arena::Invalid& e) {
         std::cerr << path << ':' << export_file.lines << ": " << e.what() << '\n';
@@ -1267,6 +1314,7 @@ int main(int argc, char* argv[]) {
                       << " div_certificate=" << std::quoted(export_file.kernel.div_certificate)
                       << " mod_certificate=" << std::quoted(export_file.kernel.mod_certificate) << '\n';
         if (export_file.kernel.measure_check_attempts) export_file.kernel.print_check_attempts(std::cerr);
+        export_file.kernel.print_batch_calls(std::cerr);
         return 1;
     } catch (const arena::Decline& e) {
         std::cerr << path << ':' << export_file.lines << ": " << e.what() << '\n';
@@ -1289,6 +1337,7 @@ int main(int argc, char* argv[]) {
                              << " sequential_retries=" << export_file.kernel.sequential_retries
                              << " reused_temporary=" << export_file.kernel.reused_temporary << '\n';
         if (export_file.kernel.measure_check_attempts) export_file.kernel.print_check_attempts(std::cerr);
+        export_file.kernel.print_batch_calls(std::cerr);
         return 2;
     } catch (const std::exception& e) {
         std::cerr << path << ':' << export_file.lines << ": " << e.what() << '\n';

@@ -182,6 +182,7 @@ public:
     uint64_t simultaneous_beta = 0;
     uint64_t sequential_retries = 0;
     uint64_t reused_batch_open = 0;
+    uint64_t measured_batch_calls = 0, largest_batch_work = 0, measured_batch_collisions = 0;
     uint64_t reused_temporary = 0;
     uint64_t measured_temporary_nodes = 0;
     uint64_t numeric_head_retries = 0;
@@ -222,6 +223,9 @@ public:
     bool keep_recent_temporary = false;
     bool measure_conversion_time = false;
     bool measure_check_attempts = false;
+    bool measure_application_prefixes = false;
+    uint64_t application_prefix_checks = 0, application_prefix_type_checks = 0,
+             application_prefix_type_successes = 0;
     bool measure_steps = false;
     std::array<uint64_t, static_cast<size_t>(Work::Count)> measured_steps{};
     enum class OpenSite : size_t { Apply, CheckedApply, Binder, Conversion, Reduction, Count };
@@ -295,6 +299,8 @@ public:
     bool fused_beta_substitution = false;
     bool memoize_batch_open = false;
     unsigned batch_open_threshold = 0;
+    unsigned batch_open_cache_bits = 12;
+    bool measure_batch_calls = false;
     bool memoize_fused_open = false;
     bool trim_batch_open = false;
     bool batch_infer_application = false;
@@ -316,12 +322,20 @@ public:
         return names;
     }();
 
+    void print_batch_calls(std::ostream& output) const {
+        if (measure_batch_calls)
+            output << "batch_calls=" << measured_batch_calls << " largest_batch_work=" << largest_batch_work
+                   << " batch_cache_hits=" << reused_batch_open
+                   << " batch_cache_collisions=" << measured_batch_collisions << '\n';
+    }
     void print_check_attempts(std::ostream& output) const {
         constexpr std::array modes{"sequential_beta", "unfold_numeric_head", "broad_binary_inputs",
                                    "unbounded_spines", "recursive_proof_types", "eta_proof_fields",
                                    "wide_caches", "held_arithmetic", "held_iterations", "iterative_application",
                                    "iterative_binders", "extended_lazy_delta", "cached_levels",
-                                   "eta_dependencies", "resume_deep_comparisons", "deferred_scoped_whnf"};
+                                   "eta_dependencies", "resume_deep_comparisons", "deferred_scoped_whnf",
+                                   "scoped_input_typing", "partial_recursor_eta", "eta_function_results",
+                                   "suspended_spines"};
         for (const auto& [key, totals] : check_attempts) {
             auto [mode, budget, ways] = key;
             output << "check_attempt budget=" << budget << " cache_ways=" << ways << " mode=";
@@ -336,7 +350,16 @@ public:
             output << " accepted=" << totals.accepted << " held_or_rejected=" << totals.unsuccessful
                    << " accepted_work=" << totals.accepted_work << " unsuccessful_work=" << totals.unsuccessful_work
                    << " accepted_cpu=" << static_cast<double>(totals.accepted_ticks) / CLOCKS_PER_SEC
-                   << " unsuccessful_cpu=" << static_cast<double>(totals.unsuccessful_ticks) / CLOCKS_PER_SEC << '\n';
+                   << " unsuccessful_cpu=" << static_cast<double>(totals.unsuccessful_ticks) / CLOCKS_PER_SEC
+                   << " mode_bits=" << mode << '\n';
+            constexpr std::array reasons{"depth", "work", "conversion", "rejected", "other"};
+            for (size_t i = 0; i < reasons.size(); ++i) {
+                const auto& failure = totals.failures[i];
+                if (failure.attempts)
+                    output << "check_attempt_failure mode_bits=" << mode << " budget=" << budget
+                           << " cache_ways=" << ways << " reason=" << reasons[i] << " attempts=" << failure.attempts
+                           << " cpu=" << static_cast<double>(failure.ticks) / CLOCKS_PER_SEC << '\n';
+            }
         }
     }
 
@@ -366,6 +389,7 @@ public:
 
 private:
     enum class ConversionRetry { EtaExpansion, SuspendedSpines };
+    unsigned application_prefix_depth = missing;
     bool check_preferred_proofs(const Decl& declaration) {
         struct RestoreProofMode {
             Kernel& kernel;
@@ -504,10 +528,13 @@ private:
         };
         return attempt(false) || (scoped_retry_budget && restore.batch && attempt(true));
     }
+    enum class AttemptFailure : size_t { Depth, Work, Conversion, Rejected, Other, Count };
     struct CheckAttemptTotals {
+        struct Failure { uint64_t attempts = 0; std::clock_t ticks = 0; };
         uint64_t accepted = 0, unsuccessful = 0;
         uint64_t accepted_work = 0, unsuccessful_work = 0;
         std::clock_t accepted_ticks = 0, unsuccessful_ticks = 0;
+        std::array<Failure, static_cast<size_t>(AttemptFailure::Count)> failures;
     };
     std::map<std::array<unsigned, 3>, CheckAttemptTotals> check_attempts;
     CheckAttemptTotals& current_check_attempt() {
@@ -516,6 +543,7 @@ private:
             recursive_proof_types, eta_proof_fields, wide_cache_active, hold_blocked_arithmetic,
             hold_large_nat_iterations, iterative_application, iterative_binders, extended_lazy_delta,
             cache_level_checks, track_eta_dependencies, resume_deep_comparisons, defer_scoped_whnf,
+            scoped_input_typing, partial_recursor_eta, eta_function_results, compare_suspended_spines,
         };
         unsigned mode = 0;
         for (size_t i = 0; i < modes.size(); ++i) mode |= static_cast<unsigned>(modes[i]) << i;
@@ -527,6 +555,22 @@ private:
         unsigned budget;
         std::clock_t start;
         bool accepted = false;
+        AttemptFailure reason = AttemptFailure::Other;
+        void record_failure() {
+            if (!totals) return;
+            try {
+                throw;
+            } catch (const Decline& failure) {
+                std::string_view text = failure.what();
+                if (text == "kernel recursion depth limit") reason = AttemptFailure::Depth;
+                else if (text == "kernel work limit") reason = AttemptFailure::Work;
+                else if (text == "conversion outside the implemented rules") reason = AttemptFailure::Conversion;
+            } catch (const Invalid&) {
+                reason = AttemptFailure::Rejected;
+            } catch (...) {
+                // Other interruptions retain their own aggregate.
+            }
+        }
         ~CheckAttemptTimer() {
             if (!totals) return;
             const auto end = std::clock();
@@ -539,6 +583,9 @@ private:
                 ++totals->unsuccessful;
                 totals->unsuccessful_work += budget - fuel;
                 totals->unsuccessful_ticks += elapsed;
+                auto& failure = totals->failures[static_cast<size_t>(reason)];
+                ++failure.attempts;
+                failure.ticks += elapsed;
             }
         }
     };
@@ -992,6 +1039,7 @@ private:
             temporary_closed_input_types += pending_temporary_closed_input_types;
             if (profile_closed_input_types) record_closed_input_profile(saved);
         } catch (...) {
+            attempt.record_failure();
             collect_closed_input_types = false;
             pending_closed_input_types.clear();
             pending_temporary_closed_input_types = 0;
@@ -1335,8 +1383,23 @@ private:
     }
     struct BatchOpen { Id stamp, term, binder, result; };
     std::array<BatchOpen, 4096> batch_open_cache{};
+    std::vector<BatchOpen> wide_batch_open_cache;
     Id batch_open_stamp = 0;
     unsigned batch_open_until_cache = 0;
+    struct BatchVisitCounter {
+        Kernel& kernel;
+        bool active;
+        uint64_t before;
+        explicit BatchVisitCounter(Kernel& owner)
+            : kernel(owner), active(owner.measure_batch_calls),
+              before(active ? owner.measured_steps[static_cast<size_t>(Work::BatchSubstitute)] : 0) {}
+        ~BatchVisitCounter() {
+            if (!active) return;
+            ++kernel.measured_batch_calls;
+            auto visits = kernel.measured_steps[static_cast<size_t>(Work::BatchSubstitute)] - before;
+            kernel.largest_batch_work = std::max(kernel.largest_batch_work, visits);
+        }
+    };
     Id epoch = 0;
     struct Reduction {
         size_t prefix, parameters, constructor_parameters;
@@ -1417,12 +1480,14 @@ private:
         }
         Id binder = (cutoff << 1) | static_cast<Id>(fused);
         Id key = (id * 2654435761u) ^ (binder * 2246822519u);
-        auto& slot = batch_open_cache[key >> 20];
+        auto* table = batch_open_cache_bits == 12 ? batch_open_cache.data() : wide_batch_open_cache.data();
+        auto& slot = table[key >> (32 - batch_open_cache_bits)];
         if (slot.stamp == batch_open_stamp && slot.term == id && slot.binder == binder) {
             cache_event(Cache::BatchOpen, true, true);
             ++reused_batch_open;
             return slot.result;
         }
+        if (measure_batch_calls && slot.stamp == batch_open_stamp) ++measured_batch_collisions;
         cache_event(Cache::BatchOpen, false, slot.stamp == batch_open_stamp);
         Id result = reduce();
         slot = {batch_open_stamp, id, binder, result};
@@ -2669,10 +2734,11 @@ private:
                     if (i == x.c) return true;
                 }
                 break;
-            case Op::App:
-                if (compare(x.a, y.a, depth + 1, proofs, delta) &&
+            case Op::App: {
+                if (compare_application_prefix(x.a, y.a, depth + 1, proofs, delta) &&
                     compare(x.b, y.b, depth + 1, proofs, delta)) return true;
                 break;
+            }
             case Op::Proj:
                 if (x.a == y.a && x.b == y.b) {
                     // An eta attempt must not establish a field by assuming
@@ -2693,13 +2759,19 @@ private:
             }
         }
         if (!proofs) return comparison_failed("structural", a, b, depth);
+        bool prefix_type_check = measure_application_prefixes && application_prefix_depth == depth;
+        if (prefix_type_check) ++application_prefix_type_checks;
+        auto typed_result = [&](bool equal) {
+            if (equal && prefix_type_check) ++application_prefix_type_successes;
+            return equal;
+        };
         if ((x.op == Op::Lam) != (y.op == Op::Lam)) {
             if (y.op == Op::Lam) { std::swap(a, b); std::swap(x, y); }
             auto type = terms[whnf(conversion_term_type(b, depth + 1), depth + 1, true)];
             if (type.op == Op::Pi && compare(x.a, type.a, depth + 1, recursive_proof_types, true)) {
                 Id v = comparison_local(a, b, x.a);
                 if (compare(open_at(OpenSite::Conversion, x.b, v, depth + 1), apply(b, v),
-                            depth + 1, true, true)) return true;
+                            depth + 1, true, true)) return typed_result(true);
             }
         }
         Id a_type = conversion_term_type(a, depth + 1);
@@ -2708,19 +2780,30 @@ private:
             Id b_type = conversion_term_type(b, depth + 1);
             if (compare(a_type, b_type, depth + 1, recursive_proof_types, true)) {
                 if (profiling) ++profiling->proof_matches;
-                return true;
+                return typed_result(true);
             }
             return comparison_failed("proof types", a_type, b_type, depth);
         }
         if (delta && partial_recursor_eta && x.op != Op::Lam && y.op != Op::Lam) {
             Id expanded = eta_reduce_partial_recursor(a, depth + 1);
-            if (expanded != missing && compare(expanded, b, depth + 1, true, true)) return true;
+            if (expanded != missing && compare(expanded, b, depth + 1, true, true)) return typed_result(true);
             expanded = eta_reduce_partial_recursor(b, depth + 1);
-            if (expanded != missing && compare(a, expanded, depth + 1, true, true)) return true;
+            if (expanded != missing && compare(a, expanded, depth + 1, true, true)) return typed_result(true);
         }
         if (delta && eta_function_results && x.op != Op::Lam && y.op != Op::Lam &&
-            compare_eta_function_results(a, b, a_type, depth + 1)) return true;
-        return eta_structure(a, b, a_type, depth + 1);
+            compare_eta_function_results(a, b, a_type, depth + 1)) return typed_result(true);
+        return typed_result(eta_structure(a, b, a_type, depth + 1));
+    }
+    bool compare_application_prefix(Id a, Id b, unsigned depth, bool proofs, bool delta) {
+        if (!measure_application_prefixes) return compare(a, b, depth, proofs, delta);
+        struct RestoreDepth {
+            unsigned& active;
+            unsigned previous;
+            ~RestoreDepth() { active = previous; }
+        } restore{application_prefix_depth, application_prefix_depth};
+        application_prefix_depth = depth;
+        ++application_prefix_checks;
+        return compare(a, b, depth, proofs, delta);
     }
     bool compare_eta_function_results(Id left, Id right, Id type, unsigned depth) {
         if (eta_blocks(left, right)) return false;

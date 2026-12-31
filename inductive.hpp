@@ -968,6 +968,7 @@ inline Id Kernel::reduce_beta_group(Id expression, unsigned depth, bool delta) {
     if (definition) {
         delta_event(term);
         if (fused_beta_substitution && terms[body].polymorphic && terms[body].loose != 0) {
+            BatchVisitCounter measure(*this);
             begin_batch_open();
             Id result = specialize_and_open(body, definition->params, term.b, spine_arguments.first(consumed),
                                             0, depth + 1);
@@ -1097,9 +1098,12 @@ inline Id Kernel::reduce_beta_closure(Id body, std::span<const Id> applied, std:
 
 inline void Kernel::begin_batch_open() {
     if (!memoize_batch_open && !memoize_fused_open) return;
+    if (batch_open_cache_bits != 12 && wide_batch_open_cache.empty())
+        wide_batch_open_cache.resize(size_t{1} << batch_open_cache_bits);
     batch_open_until_cache = batch_open_threshold;
     if (++batch_open_stamp == 0) {
         batch_open_cache.fill({});
+        std::fill(wide_batch_open_cache.begin(), wide_batch_open_cache.end(), BatchOpen{});
         batch_open_stamp = 1;
     }
 }
@@ -1135,6 +1139,7 @@ inline Id Kernel::specialize_and_open_uncached(Id id, const std::vector<Id>& par
 }
 
 inline Id Kernel::open_many(Id id, std::span<const Id> values, unsigned depth) {
+    BatchVisitCounter measure(*this);
     if (trim_batch_open) {
         // The largest free index of the whole term bounds the substitution
         // under every binder. Values outside that range cannot be selected.
