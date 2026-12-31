@@ -3,7 +3,7 @@
 Lean 4 の NDJSON エクスポートを検査する、独立した C++20 チェッカーの試作。公開の Lean 仕様と Arena の入出力契約を参照して実装した。
 [Lean エクスポート形式](https://lean-lang.org/doc/reference/latest/External-Kernels/) · [Arena 提出仕様](https://github.com/leanprover/lean-kernel-arena#contributing-checkers)
 
-2027/1/1 04:58 JSTに先行比較の打ち切り時に簡約も止める設定で、固定Mathlibの全118,667,316行・820,355宣言を受理した。同一バイナリで早期停止を切り替えると、固定5入力のCallgrind命令参照数（Ir）の合計は7.03%減った。全体のCPU時間は停止あり276.68秒、停止なし315.02秒（各1回）。全体の命令数削減率と公式Arena順位は未確認。
+2027/1/1 05:21 JSTにArena用設定を固定したビルドで、固定Mathlibの全118,667,316行・820,355宣言を受理した。早期停止を有効にした基準版 `ec5dbdf` と比べ、固定5入力のCallgrind命令参照数（Ir）の合計は15.11%減った。全体のCPU時間は基準版301.72秒、固定版298.55秒（各1回）。全体の命令数削減率と公式Arena順位は未確認。
 
 旧版の交互測定では `cd25ac4` が平均285.31秒、`5c2656f` の設定が平均270.43秒。同じ入力・ホスト・単一コア・15 GiB枠で別に計測したlean-meatは69.98秒だった。全体のCPU時間は同じ設定でも大きく変動するため、今回の採否は5入力のIrと判定の維持を基準にした。
 
@@ -42,13 +42,36 @@ python3 verify_reader.py ./scopecheck
 make -B -j1 CPPFLAGS=-DSCOPECHECK_GMP LDLIBS='-lgmpxx -lgmp'
 ```
 
+### Arena用の固定版
+
+LinuxでGMP開発用ヘッダとライブラリを用意する。通常の `make` は診断機能を持つ `scopecheck` を作る。別ターゲットの固定版は `run-arena.sh` と組み合わせて使う。
+
+```sh
+make -j1 scopecheck-arena
+SCOPECHECK_BINARY=./scopecheck-arena sh run-arena.sh "$IN"
+```
+
+固定版では宣言の再試行で変更しない72個の設定をコンパイル時に決定する。固定値と矛盾するオプションや `--diagnose-*` は、入力を開く前にオプション名を表示して終了値3を返す。再試行で変わる設定や作業量上限は実行時のまま。詳細な計測やリプレイには診断版を使う。
+
+GCCのPGOを使う場合は `verify_kernel_probes.py` で作った独立入力のディレクトリとJSON報告を指定する。診断版と固定版の両方を学習させて終了値を比較できる。
+
+```sh
+python3 build_pgo.py --probes "$PROBES" "$REPORT"
+python3 build_pgo.py --arena --probes "$PROBES" "$REPORT"
+python3 verify_arena_build.py ./scopecheck ./scopecheck-arena "$PROBES" "$REPORT"
+```
+
+### 起動と入力
+
 Arena向けの起動方法は `sh run-arena.sh "$IN"`。通常の宣言では一括代入を先に試し、不成功ならその宣言を従来の代入順で検査する。さらに `--retry-iterative-declaration` により、通常の検査が保留になった場合は、その宣言だけを適用と代入の反復処理で再検査する。検査済み環境は保持し、一時項とキャッシュの世代は各試行で切り替える。帰納型のブロックには既存の専用処理を使う。入力全体を読み直すシェルの再起動処理は廃止した。`SCOPECHECK_BINARY` には別の場所に置いたGMP対応バイナリを指定できる。
 
 この起動経路を公式小規模493件で検証し、正例244件受理・14件保留、反例156件拒否・79件保留、誤判定・エラー・時間切れ0件だった。全体再起動版とファイル単位の判定が一致した。正例 `folded-constant-first`、`folded-constant-last`、`unroll-versus-evaluate` は各1回の宣言再試行で受理し、反例 `bvar-index-overflow` は拒否した。最後の反例は固定Leanも拒否した。ログは `profile/arena-entrypoint/corpus.json` と `profile/k-major-profile/corpus.json`。
 
 固定ConLecheでは同じGMPバイナリ、Linux CPU 10、15 GiB枠、各1回の比較で両方式とも3,798,263行目の `ConLeche.Frontend.scanBinderInfo_agrees` で作業量上限に達した。全体再起動版から宣言再試行版へ変更すると、保留までのCPU時間は173.13秒から121.72秒（29.7%減）、壁時計は173.15秒から121.73秒、最大RSSは406,880 KiBから406,808 KiBになった。ConLecheの全体受理は未達。ログは `profile/k-major-profile/conleche-{old,local}.*`。
 
-固定Mathlibを完走した検査には以下のオプションを使った。入力はMathlib `59eeb892afd065d2c2235b764388c2ea2f47e00b` をLean `v4.38.0-rc1` とlean4export `3.2.0` で輸出したファイルで、SHA-256は `69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290`。[公式Mathlibの入力定義](https://github.com/leanprover/lean-kernel-arena/blob/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/tests/mathlib.yaml)
+固定Mathlibの入力はMathlib `59eeb892afd065d2c2235b764388c2ea2f47e00b` をLean `v4.38.0-rc1` とlean4export `3.2.0` で輸出したファイルで、SHA-256は `69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290`。[公式Mathlibの入力定義](https://github.com/leanprover/lean-kernel-arena/blob/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/tests/mathlib.yaml)
+
+以下は初回完走時の旧設定。現行のオプションは `run-arena.sh` にまとめた。
 
 ```sh
 ./scopecheck --stats --progress-every=1000000 \
@@ -1210,7 +1233,51 @@ Linux CPU 10、アイドル優先度、15 GiB、スワップなし。入力SHA-2
 
 小規模493件の終了値は `profile/spine-nine/combined.json` とファイル単位で一致した。正例は244受理・14保留、反例は156拒否・79保留。誤判定・時間切れ・エラーは0件。公式全テストの完走は未確認。`run-arena.sh` に `--stop-expired-whnf` を追加し、計測時の実効オプションと一致することを確認した。起動スクリプト経由で独立6件を再検査し、正例3受理・反例2拒否・1保留だった。
 
-ログは `profile/spine-ten/`。5入力のSHA-256は `inputs.json`、各構成の計測は `{461,20,40,70,80}-{base,stop,short,both}-ir.{log,cg}`、全体は `mathlib-{stop,base}.{log,time}`、回帰検査は `stop-corpus.json`、`final-pgo-probes.txt`、`wrapper-check.json`、`check-*/results.json`、`iter-*/results.json`。この測定のPGO学習時は `--stop-expired-whnf` を無効にした。採用設定で再学習したビルドの性能は未確認。
+ログは `profile/spine-ten/`。5入力のSHA-256は `inputs.json`、各構成の計測は `{461,20,40,70,80}-{base,stop,short,both}-ir.{log,cg}`、全体は `mathlib-{stop,base}.{log,time}`、回帰検査は `stop-corpus.json`、`final-pgo-probes.txt`、`wrapper-check.json`、`check-*/results.json`、`iter-*/results.json`。この測定のPGO学習時は `--stop-expired-whnf` を無効にした。次節の基準版では早期停止を有効にして再学習した。
+
+### Arena用設定の固定と一括代入の葉の処理
+
+事前に決まる設定だけを固定し、プロファイル記録先をコンパイル時に無効にした。固定版の一括代入は束縛変数の葉を呼び出し元で処理する。束縛を越える添字の調整、作業量の加算、深い項での反復処理を維持した。再試行で切り替わるオプションは固定していない。スタック保護・制御フロー保護・FORTIFYを外す案は採用しなかった。GCC 15.2の既定の保護設定を両版で使用した。
+
+基準は `ec5dbdf`。両版とも早期停止を含む同じ起動設定、同じ独立51件でPGOを学習した。バイナリのSHA-256は基準 `a0a7e0ba1b6973e5a26109b32755b58d226ff3447b3d11f4f7d0ef81dad6c3c9`、固定版 `6d251c1ef73e0d36bcf00cb21660db8e04ab189c954c58382ed3419501bb1ab6`。固定版のビルドでは `CPPFLAGS` に `-DSCOPECHECK_ARENA` を追加した。
+
+#### Callgrind 3.26.0 の命令参照数
+
+読込から検査完了まで。基準はLinux CPU 12、固定版はCPU 14。5入力とも両版で受理し、`--stats` の時間を除く全項目が一致した。入力は `profile/spine-ten/inputs.json` に記録したものと同じ。区間の代表は宣言の依存閉包で、互いに重複するため、合計の減少率を全体の見積もりには使えない。
+
+| 入力 | 基準 Ir | 固定版 Ir | 削減率 | 一時項再利用回数（共通） |
+|---|---:|---:|---:|---:|
+| 先頭461,789行 | 2,523,212,064 | 2,145,480,067 | 14.97% | 2,016,676 |
+| 20–30百万行の代表1 | 5,669,077,285 | 4,854,480,940 | 14.37% | 4,552,015 |
+| 40–50百万行の代表1 | 39,117,300,512 | 32,834,129,526 | 16.06% | 57,071,958 |
+| 70–80百万行の代表3 | 47,003,965,355 | 39,370,503,181 | 16.24% | 54,226,483 |
+| 80–90百万行の代表1 | 19,729,287,450 | 17,609,292,283 | 10.75% | 4,991,190 |
+| 合計 | 114,042,842,666 | 96,813,885,997 | 15.11% | — |
+
+40–50百万行の代表1で `open_batch_uncached` の呼出回数は108,302,555→72,347,571、自己Irは18,307,431,677→14,307,859,588。70–80百万行の代表3では114,409,007→70,974,265回、自己Irは19,550,935,956→14,931,993,671。呼び出し元に移った処理も含めて上表の総Irで評価した。PGOによるインライン化も影響するため、設定固定・診断除去・葉の処理それぞれの寄与は分離していない。
+
+#### 固定Mathlib全体の確認
+
+入力SHA-256を確認し、固定版 `fd82736` →基準版 `ec5dbdf` の順で各1回実行した。Linux CPU 14、アイドル優先度、15 GiB、スワップなし。読込と再試行込みで両版とも全118,667,316行・820,355宣言を受理した。時間とメモリを除き、1,000万行ごとの11地点と最終統計が一致した。逐次再試行1,120回、比較打ち切り649,251回、従来経路での再検査43件、一時項再利用2,491,758,667回。
+
+| ビルド | CPU秒 | 壁時計秒 | 最大RSS KiB |
+|---|---:|---:|---:|
+| 基準 | 301.72 | 301.76 | 2,521,156 |
+| 固定 | 298.55 | 298.60 | 2,520,976 |
+
+CPUの差は3.17秒（1.05%）。CPU 4では旧バイナリの査読用Callgrindが同居し、CPU 12でも時間帯ごとに検証やビルドが動いていた。CPU時間のばらつきに対して差が小さく、全体の速度向上は断定できない。外部基準のlean-meatは同一入力の別測定で69.98 CPU秒、固定版はその約4.27倍。公式の順位評価には使えない。
+
+#### 回帰検査
+
+診断版と固定版を `run-arena.sh` で動かすと、独立51件で26受理・7拒否・18保留が一致した。固定値に反する指定や非対応の診断オプション20通りで、ファイルを開く前にオプション名を表示して終了値3を返した。
+
+小規模493件では診断版・固定版とも、旧版 `profile/spine-ten/stop-corpus.json` と全ファイルの終了値が一致した。正例244受理・14保留、反例156拒否・79保留。誤受理・誤拒否・時間切れ・エラーはすべて0件。公式の全テストは未完了。固定5入力でのIr削減と判定の維持を根拠に、固定版をArena向けのビルドとして追加した。
+
+依存する束縛やLetを含む正反例10件は、基準と固定版で5通りの宣言予算と2通りの設定を照合した。大容量キャッシュ指定を外し、通常の簡約と `--iterative-substitution --spine-work=1` を比較した。予算1・16・128では各20件すべて保留。1,024と8,000,000では各10受理・8拒否・2保留。全100通りで終了値が一致し、Leanに対する誤受理・誤拒否はなかった。
+
+固定版をAddressSanitizerとUndefinedBehaviorSanitizer付きでビルドし、独立51件・上記100通り・読取78件を実行した。サニタイザの報告はなく、読取は通常版と同じ40受理・35拒否・3保留だった。`make` と `make scopecheck-arena` の両方が警告なしで完了し、別の作業ディレクトリで `build_pgo.py --arena` を使って再学習したバイナリは計測した固定版とバイト単位で一致した。
+
+ログは `profile/spine-eleven/`。命令参照数は `{461,20,40,70,80}-{control,fixed}-ir.{cg,log}`、全体は `mathlib-{control,fixed}.{time,log}`、小規模検査は `{diagnostic,fixed}-corpus.json`。独立入力と予算検査は `options.log`、`budget.json`、`sanitized-budget.json`、`sanitized.log`、`sanitized-reader.log` に記録した。
 
 ### コンパイラのプロファイル誘導最適化
 
