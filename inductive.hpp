@@ -1002,6 +1002,8 @@ inline Id Kernel::reduce_beta_closure(Id body, std::span<const Id> applied, std:
 }
 
 inline void Kernel::begin_batch_open() {
+    if (!memoize_batch_open && !memoize_fused_open) return;
+    batch_open_until_cache = batch_open_threshold;
     if (++batch_open_stamp == 0) {
         batch_open_cache.fill({});
         batch_open_stamp = 1;
@@ -1013,6 +1015,15 @@ inline Id Kernel::specialize_and_open(Id id, const std::vector<Id>& params, Id u
     auto item = terms[id];
     if (!item.polymorphic) return open_batch_term(id, values, cutoff, depth);
     if (item.loose <= cutoff) return instantiate(id, params, universe_start, depth);
+    if (memoize_fused_open) return cached_batch_open(id, cutoff, true, [&] {
+        return specialize_and_open_uncached(id, params, universe_start, values, cutoff, depth);
+    });
+    return specialize_and_open_uncached(id, params, universe_start, values, cutoff, depth);
+}
+
+inline Id Kernel::specialize_and_open_uncached(Id id, const std::vector<Id>& params, Id universe_start,
+                                               std::span<const Id> values, Id cutoff, unsigned depth) {
+    auto item = terms[id];
     step(depth, Work::BatchSubstitute);
     auto visit = [&](Id term, Id next_cutoff) {
         return specialize_and_open(term, params, universe_start, values, next_cutoff, depth + 1);
@@ -1047,17 +1058,7 @@ inline Id Kernel::open_batch_term(Id id, std::span<const Id> values, Id cutoff, 
     if (skips(e, cutoff)) return id;
     if (!memoize_batch_open || e.loose <= cutoff || e.op == Op::Bound)
         return open_batch_uncached(id, values, cutoff, depth);
-    Id key = (id * 2654435761u) ^ (cutoff * 2246822519u);
-    auto& slot = batch_open_cache[key >> 20];
-    if (slot.stamp == batch_open_stamp && slot.term == id && slot.cutoff == cutoff) {
-        cache_event(Cache::BatchOpen, true, true);
-        ++reused_batch_open;
-        return slot.result;
-    }
-    cache_event(Cache::BatchOpen, false, slot.stamp == batch_open_stamp);
-    Id result = open_batch_uncached(id, values, cutoff, depth);
-    slot = {batch_open_stamp, id, cutoff, result};
-    return result;
+    return cached_batch_open(id, cutoff, false, [&] { return open_batch_uncached(id, values, cutoff, depth); });
 }
 
 inline Id Kernel::open_batch_uncached(Id id, std::span<const Id> values, Id cutoff, unsigned depth) {

@@ -83,11 +83,38 @@ public:
 
     void finish() {
         Json::require(header_seen, "missing export header");
-        check_kernel([&] { kernel.finish(); });
+        check_kernel([&] { kernel.finish(); }, false);
+    }
+
+    void print_declaration_times(std::clock_t total_ticks) {
+        if (declaration_times.empty()) return;
+        auto seconds = [](std::clock_t ticks) { return static_cast<double>(ticks) / CLOCKS_PER_SEC; };
+        size_t counted = declaration_times.size();
+        size_t limit = std::min<size_t>(1000, counted);
+        std::partial_sort(declaration_times.begin(), declaration_times.begin() + limit, declaration_times.end(),
+                          [](const DeclarationTime& a, const DeclarationTime& b) {
+                              return a.ticks == b.ticks ? a.line < b.line : a.ticks > b.ticks;
+                          });
+        std::cerr << "declaration_profile count=" << counted << " check_cpu=" << seconds(declaration_cpu_ticks)
+                  << " process_cpu=" << seconds(total_ticks) << '\n';
+        std::clock_t sum = 0;
+        for (size_t i = 0; i < limit; ++i) {
+            const auto& time = declaration_times[i];
+            sum += time.ticks;
+            size_t rank = i + 1;
+            if (rank <= 10)
+                std::cerr << "declaration_time rank=" << rank << " line=" << time.line
+                          << " cpu=" << seconds(time.ticks) << '\n';
+            if (rank == 1 || rank == 10 || rank == 100 || rank == limit)
+                std::cerr << "declaration_top count=" << rank << " cpu=" << seconds(sum)
+                          << " share_checks=" << (declaration_cpu_ticks ? double(sum) / declaration_cpu_ticks : 0)
+                          << " share_process=" << (total_ticks > 0 ? double(sum) / total_ticks : 0) << '\n';
+        }
     }
     uint64_t lines = 0, declarations = 0, fast_records = 0, diagnose_line = 0;
     bool fast_json = true;
     bool measure_phases = false;
+    bool measure_declarations = false;
     std::clock_t kernel_cpu_ticks = 0;
     bool diagnose_proof_types = false;
     bool diagnose_proof_fields = false;
@@ -131,7 +158,23 @@ public:
     Kernel kernel;
 
 private:
-    template<class Action> void check_kernel(Action action) {
+    struct DeclarationTime { uint64_t line; std::clock_t ticks; };
+    std::vector<DeclarationTime> declaration_times;
+    std::clock_t declaration_cpu_ticks = 0;
+
+    template<class Action> void check_kernel(Action action, bool is_declaration = true) {
+        if (measure_declarations && is_declaration) {
+            auto start = std::clock();
+            action();
+            auto finish = std::clock();
+            if (start != std::clock_t(-1) && finish >= start) {
+                auto ticks = finish - start;
+                declaration_times.push_back({lines, ticks});
+                declaration_cpu_ticks += ticks;
+                kernel_cpu_ticks += ticks;
+            }
+            return;
+        }
         if (!measure_phases) {
             action();
             return;
@@ -415,6 +458,8 @@ private:
         try {
             check_kernel([&] { kernel.check(d); });
         } catch (const Decline&) {
+            if (!kernel.scoped_retry_failure.empty())
+                std::cerr << "scoped_retry " << kernel.scoped_retry_failure << '\n';
             diagnose(d.name, [&](bool grouped) {
                 return kernel.replay(d, grouped, diagnose_proof_types, diagnose_proof_fields, diagnose_early_proofs,
                                      diagnose_binary_inputs, diagnose_work);
@@ -771,6 +816,11 @@ int main(int argc, char* argv[]) {
         if (arg == "--load-only") load_only = true;
         else if (arg == "--stats") stats = true;
         else if (arg == "--phase-times") export_file.measure_phases = export_file.kernel.measure_conversion_time = true;
+        else if (arg == "--declaration-times") export_file.measure_declarations = true;
+        else if (arg == "--open-sites") {
+            export_file.kernel.measure_open_sites = true;
+            export_file.kernel.measure_steps = true;
+        }
         else if (arg == "--check-attempts") export_file.kernel.measure_check_attempts = true;
         else if (arg.starts_with("--phase-checkpoint=")) {
             auto value = arg.substr(std::string_view("--phase-checkpoint=").size());
@@ -938,7 +988,20 @@ int main(int argc, char* argv[]) {
         else if (arg == "--fused-beta-substitution") export_file.kernel.fused_beta_substitution = true;
         else if (arg == "--no-beta-retry") export_file.kernel.retry_beta = false;
         else if (arg == "--batch-open-cache") export_file.kernel.memoize_batch_open = true;
+        else if (arg.starts_with("--batch-open-after=")) {
+            auto value = arg.substr(std::string_view("--batch-open-after=").size());
+            unsigned threshold = 0;
+            auto parsed = std::from_chars(value.data(), value.data() + value.size(), threshold);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size()) {
+                std::cerr << "expected a batch substitution cache threshold\n";
+                return 3;
+            }
+            export_file.kernel.batch_open_threshold = threshold;
+            export_file.kernel.memoize_batch_open = true;
+        }
+        else if (arg == "--fused-open-cache") export_file.kernel.memoize_fused_open = true;
         else if (arg == "--trim-batch-open") export_file.kernel.trim_batch_open = true;
+        else if (arg == "--batch-infer-application") export_file.kernel.batch_infer_application = true;
         else if (arg == "--no-intern-temporary") export_file.kernel.intern_temporary = false;
         else if (arg == "--line-reader") line_reader = true;
         else if (arg.starts_with("--progress-every=")) {
@@ -960,6 +1023,7 @@ int main(int argc, char* argv[]) {
         else if (!path && !arg.starts_with("--")) path = argv[i];
         else {
             std::cerr << "usage: scopecheck [--load-only] [--stats] [--progress-every=N] [--phase-times] "
+                         "[--declaration-times] [--open-sites] "
                          "[--check-attempts] [--phase-checkpoint=N] [--generic-json] [--full-walk] "
                          "[--uncached] [--remember-closed-input-types] [--no-open-cache] [--no-universe-cache] "
                          "[--close-cache] [--diagnose-close-cache] "
@@ -985,7 +1049,8 @@ int main(int argc, char* argv[]) {
                          "[--no-eta-proof-field-retry] [--no-recursive-proof-retry] "
                          "[--sequential-iota] [--sequential-beta] [--beta-closures] [--beta-iota-branch] "
                          "[--fused-beta-substitution] [--no-beta-retry] "
-                         "[--batch-open-cache] [--trim-batch-open] [--no-intern-temporary] "
+                         "[--batch-open-cache] [--batch-open-after=N] [--fused-open-cache] [--trim-batch-open] "
+                         "[--batch-infer-application] [--no-intern-temporary] "
                          "[--early-proof-comparison] [--early-typed-proofs] [--erase-annotations] "
                          "[--no-share-universes] [--line-reader] [--diagnose-line=N] "
                          "[--diagnose-proof-types] [--diagnose-proof-fields] [--diagnose-early-proofs] "
@@ -1015,7 +1080,7 @@ int main(int argc, char* argv[]) {
     const auto start = std::chrono::steady_clock::now();
     try {
         if (wide_caches) export_file.kernel.enable_wide_caches();
-        auto cpu_start = export_file.measure_phases ? std::clock() : std::clock_t{};
+        auto cpu_start = export_file.measure_phases || export_file.measure_declarations ? std::clock() : std::clock_t{};
         auto print_phases = [&] {
             auto cpu_end = std::clock();
             if (cpu_start == std::clock_t(-1) || cpu_end == std::clock_t(-1)) {
@@ -1058,12 +1123,30 @@ int main(int argc, char* argv[]) {
         if (export_file.diagnose_line) { std::cerr << "diagnostic line was not a supported declaration\n"; return 2; }
         export_file.finish();
         if (export_file.measure_phases) print_phases();
+        if (export_file.measure_declarations) {
+            auto cpu_end = std::clock();
+            auto measured = cpu_start != std::clock_t(-1) && cpu_end != std::clock_t(-1) ? cpu_end - cpu_start : 0;
+            export_file.print_declaration_times(measured);
+        }
+        if (export_file.kernel.measure_open_sites) {
+            uint64_t attributed = 0;
+            std::cerr << "open_work";
+            for (size_t i = 0; i < arena::Kernel::open_sites.size(); ++i) {
+                auto count = export_file.kernel.measured_open_sites[i];
+                attributed += count;
+                std::cerr << ' ' << arena::Kernel::open_sites[i] << '=' << count;
+            }
+            auto total = export_file.kernel.measured_steps[static_cast<size_t>(arena::Kernel::Work::Open)];
+            std::cerr << " other=" << total - attributed << " total=" << total << '\n';
+        }
         if (stats || load_only) {
             auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             std::cerr << "lines=" << export_file.lines << " declarations=" << export_file.declarations
                       << " fast_records=" << export_file.fast_records << " pruned=" << export_file.kernel.pruned
                       << " reused=" << export_file.kernel.reused
                       << " reused_closed_input_types=" << export_file.kernel.reused_closed_input_types
+                      << " saved_closed_input_types=" << export_file.kernel.saved_closed_input_types
+                      << " temporary_closed_input_types=" << export_file.kernel.temporary_closed_input_types
                       << " reused_open=" << export_file.kernel.reused_open
                       << " reused_close=" << export_file.kernel.reused_close
                       << " reused_universes=" << export_file.kernel.reused_universes

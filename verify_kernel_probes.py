@@ -35,6 +35,43 @@ def nested_fixtures(records):
     }
 
 
+def change_dependent_argument(records):
+    """Apply the function at b while keeping the argument of type family a."""
+    names = export_names(records)
+    expressions = {row["ie"]: row for row in records if "ie" in row}
+    target = records[-1]["def"]
+    assert target["name"] == names["ScopecheckProbe.applyDependentTail"]
+    binders = []
+    cursor = target["value"]
+    while "lam" in expressions[cursor]:
+        binder = expressions[cursor]["lam"]
+        binders.append(binder)
+        cursor = binder["body"]
+    arguments = []
+    while "app" in expressions[cursor]:
+        app = expressions[cursor]["app"]
+        arguments.append(app["arg"])
+        cursor = app["fn"]
+    arguments.reverse()
+    assert len(binders) == 5 and len(arguments) == 4
+    assert expressions[cursor]["const"]["name"] == names["ScopecheckProbe.useDependentTail"]
+    assert expressions[arguments[2]]["bvar"] == 2
+
+    changed = [*records[:-1]]
+    next_id = max(expressions) + 1
+    changed.append({"ie": next_id, "bvar": 1})
+    arguments[2] = next_id
+    for argument in arguments:
+        next_id += 1
+        changed.append({"ie": next_id, "app": {"fn": cursor, "arg": argument}})
+        cursor = next_id
+    for binder in reversed(binders):
+        next_id += 1
+        changed.append({"ie": next_id, "lam": dict(binder, body=cursor)})
+        cursor = next_id
+    return [*changed, {"def": dict(target, value=cursor)}]
+
+
 def main():
     if platform.system() != "Linux":
         raise SystemExit("Run the checker probes on Linux.")
@@ -99,6 +136,9 @@ def main():
     fixtures["natOffsetHuge-valid"] = (export("IntegerConversionProbes", "natOffsetHugeValid"), 0, "")
     build("LiteralProjectionProbes")
     build("UniverseLevelProbes")
+    dependent = export("UniverseLevelProbes", "applyDependentTail")
+    fixtures["dependent-telescope-valid"] = (dependent, 0, "")
+    fixtures["dependent-telescope-changed"] = (change_dependent_argument(dependent), 1, "")
     for case in ("wideGuard", "wideOffset"):
         records = export("UniverseLevelProbes", case + "Valid", case + "Changed")
         names = export_names(records)

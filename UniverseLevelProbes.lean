@@ -30,4 +30,13 @@ axiom taggedChanged : TaggedFamily.{max u0 u1} PUnit.{max u0 u1} 0 =
 def compilerGroupBase : Nat := 0
 def compilerGroupAlias : Nat := compilerGroupBase
 
+def dependentTail (α : Sort u0) (family : α → Sort u1) (a : α) : Sort (imax u1 u1) :=
+  family a → family a
+
+def useDependentTail (α : Sort u0) (family : α → Sort u1) (a : α) : dependentTail α family a :=
+  fun item => item
+
+def applyDependentTail (α : Sort u0) (family : α → Sort u1) (a _b : α) (item : family a) : family a :=
+  useDependentTail α family a item
+
 end ScopecheckProbe

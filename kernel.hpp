@@ -142,6 +142,8 @@ public:
     uint64_t pruned = 0;
     uint64_t reused = 0;
     uint64_t reused_closed_input_types = 0;
+    uint64_t saved_closed_input_types = 0;
+    uint64_t temporary_closed_input_types = 0;
     uint64_t reused_open = 0;
     uint64_t reused_close = 0;
     uint64_t reused_universes = 0;
@@ -169,6 +171,7 @@ public:
     uint64_t spine_search_cutoffs = 0;
     uint64_t proof_aware_k_reductions = 0;
     uint64_t deferred_whnf_tasks = 0;
+    std::string scoped_retry_failure;
     unsigned work_budget = 1'000'000;
     bool prune_substitution = true;
     bool memoize_inference = true;
@@ -195,6 +198,10 @@ public:
     bool measure_check_attempts = false;
     bool measure_steps = false;
     std::array<uint64_t, static_cast<size_t>(Work::Count)> measured_steps{};
+    enum class OpenSite : size_t { Apply, CheckedApply, Binder, Conversion, Reduction, Count };
+    static constexpr std::array open_sites{"apply", "checked_apply", "binder", "conversion", "reduction"};
+    bool measure_open_sites = false;
+    std::array<uint64_t, static_cast<size_t>(OpenSite::Count)> measured_open_sites{};
     bool trace_eq_comparisons = false;
     bool compare_spine_levels = true;
     std::clock_t conversion_cpu_ticks = 0;
@@ -254,7 +261,10 @@ public:
     bool beta_iota_branch = false;
     bool fused_beta_substitution = false;
     bool memoize_batch_open = false;
+    unsigned batch_open_threshold = 0;
+    bool memoize_fused_open = false;
     bool trim_batch_open = false;
+    bool batch_infer_application = false;
     bool intern_temporary = true;
     Id out_param = missing, semi_out_param = missing, opt_param = missing, auto_param = missing;
     Id nat_name = missing, nat_zero = missing, nat_succ = missing, nat_add = missing, nat_mul = missing, nat_pow = missing;
@@ -340,6 +350,7 @@ private:
         }
     }
     void check_default_body(const Decl& declaration) {
+        scoped_retry_failure.clear();
         try {
             check_with_binary_retry(declaration);
         } catch (const Decline& failure) {
@@ -380,20 +391,26 @@ private:
             }
         } restore{*this, batch_beta, broad_binary_inputs, memoize_whnf_path, work_budget};
         defer_scoped_whnf = true;
-        batch_beta = false;
         broad_binary_inputs = native_binary_arithmetic;
         if (scoped_retry_budget) {
             work_budget = scoped_retry_budget;
             memoize_whnf_path = true;
         }
-        try {
-            check_body(declaration);
-            return true;
-        } catch (const Decline&) {
+        auto attempt = [&](bool grouped) {
+            batch_beta = grouped;
+            try {
+                check_body(declaration);
+                return true;
+            } catch (const Decline& failure) {
+                scoped_retry_failure += grouped ? " grouped: " : "sequential: ";
+                scoped_retry_failure += failure.what();
+            } catch (const Invalid& failure) {
+                scoped_retry_failure += grouped ? " grouped: " : "sequential: ";
+                scoped_retry_failure += failure.what();
+            }
             return false;
-        } catch (const Invalid&) {
-            return false;
-        }
+        };
+        return attempt(false) || (scoped_retry_budget && restore.batch && attempt(true));
     }
     struct CheckAttemptTotals {
         uint64_t accepted = 0, unsuccessful = 0;
@@ -806,16 +823,20 @@ private:
             else check_body_once(declaration);
             for (auto [term, type] : pending_closed_input_types) {
                 if (term >= closed_input_types.size()) closed_input_types.resize(static_cast<size_t>(term) + 1);
+                if (closed_input_types[term] == 0) ++saved_closed_input_types;
                 closed_input_types[term] = type + 1;
             }
+            temporary_closed_input_types += pending_temporary_closed_input_types;
         } catch (...) {
             collect_closed_input_types = false;
             pending_closed_input_types.clear();
+            pending_temporary_closed_input_types = 0;
             end_declaration(saved);
             throw;
         }
         collect_closed_input_types = false;
         pending_closed_input_types.clear();
+        pending_temporary_closed_input_types = 0;
         end_declaration(saved);
         attempt.accepted = true;
     }
@@ -1077,6 +1098,7 @@ private:
     bool in_declaration = false;
     bool collect_closed_input_types = false;
     std::vector<std::pair<Id, Id>> pending_closed_input_types;
+    uint64_t pending_temporary_closed_input_types = 0;
     std::vector<Id> closed_input_types;
     struct DeferredWhnf {
         Id term;
@@ -1141,9 +1163,10 @@ private:
         if (wide_cache_active) return wide[(hash >> (32 - wide_cache_bits)) ^ mode];
         return narrow[(hash >> (32 - std::countr_zero(Size))) ^ mode];
     }
-    struct BatchOpen { Id stamp, term, cutoff, result; };
+    struct BatchOpen { Id stamp, term, binder, result; };
     std::array<BatchOpen, 4096> batch_open_cache{};
     Id batch_open_stamp = 0;
+    unsigned batch_open_until_cache = 0;
     Id epoch = 0;
     struct Reduction {
         size_t prefix, parameters, constructor_parameters;
@@ -1211,6 +1234,27 @@ private:
     void begin_batch_open();
     Id specialize_and_open(Id id, const std::vector<Id>& params, Id universe_start, std::span<const Id> values,
                            Id cutoff, unsigned depth);
+    Id specialize_and_open_uncached(Id id, const std::vector<Id>& params, Id universe_start,
+                                    std::span<const Id> values, Id cutoff, unsigned depth);
+    template<class Reduce>
+    Id cached_batch_open(Id id, Id cutoff, bool fused, Reduce reduce) {
+        if (batch_open_until_cache) {
+            --batch_open_until_cache;
+            return reduce();
+        }
+        Id binder = (cutoff << 1) | static_cast<Id>(fused);
+        Id key = (id * 2654435761u) ^ (binder * 2246822519u);
+        auto& slot = batch_open_cache[key >> 20];
+        if (slot.stamp == batch_open_stamp && slot.term == id && slot.binder == binder) {
+            cache_event(Cache::BatchOpen, true, true);
+            ++reused_batch_open;
+            return slot.result;
+        }
+        cache_event(Cache::BatchOpen, false, slot.stamp == batch_open_stamp);
+        Id result = reduce();
+        slot = {batch_open_stamp, id, binder, result};
+        return result;
+    }
     bool eta_structure(Id a, Id b, Id type, unsigned depth);
     void check_inductive_once(std::vector<Inductive> groups, std::vector<AuxiliaryRecursor> auxiliaries);
     Id reduce_quotient(Id fn, Id arg, unsigned depth, bool delta);
@@ -1432,6 +1476,15 @@ private:
 
     // Opening eliminates one binder. Closing inserts one and captures only the
     // fresh local made at that binder's entry.
+    Id open_at(OpenSite site, Id id, Id replacement, unsigned depth) {
+        if (!measure_open_sites) return open(id, replacement, 0, depth);
+        constexpr auto work = static_cast<size_t>(Work::Open);
+        uint64_t before = measured_steps[work];
+        Id result = open(id, replacement, 0, depth);
+        measured_open_sites[static_cast<size_t>(site)] += measured_steps[work] - before;
+        return result;
+    }
+
     Id open(Id id, Id replacement, Id cutoff, unsigned depth) {
         auto e = terms[id];
         if (skips(e, cutoff)) return id;
@@ -2022,7 +2075,7 @@ private:
             auto e = terms[id];
             if (e.op == Op::Let) {
                 if (profiling) ++profiling->zeta;
-                id = open(e.c, e.b, 0, depth + 1);
+                id = open_at(OpenSite::Reduction, e.c, e.b, depth + 1);
                 continue;
             }
             if (e.op == Op::Proj) {
@@ -2083,7 +2136,7 @@ private:
         auto h = terms[head];
         if (h.op == Op::Lam) {
             if (profiling) ++profiling->beta;
-            return {open(h.b, e.b, 0, depth + 1), true};
+            return {open_at(OpenSite::Reduction, h.b, e.b, depth + 1), true};
         }
         Id reduction = quot_count < 3 ? missing : reduce_quotient(head, e.b, depth + 1, delta);
         if (reduction == missing && !recursors.empty()) reduction = reduce_iota(head, e.b, depth + 1, delta);
@@ -2408,7 +2461,8 @@ private:
                 if (compare(x.a, y.a, depth + 1, proofs, delta)) {
                     if (x.b == y.b) return true;
                     Id v = comparison_local(a, b, x.a);
-                    if (compare(open(x.b, v, 0, depth + 1), open(y.b, v, 0, depth + 1),
+                    if (compare(open_at(OpenSite::Conversion, x.b, v, depth + 1),
+                                open_at(OpenSite::Conversion, y.b, v, depth + 1),
                                 depth + 1, proofs, delta)) return true;
                 }
                 break;
@@ -2421,7 +2475,8 @@ private:
             auto type = terms[whnf(conversion_term_type(b, depth + 1), depth + 1, true)];
             if (type.op == Op::Pi && compare(x.a, type.a, depth + 1, recursive_proof_types, true)) {
                 Id v = comparison_local(a, b, x.a);
-                if (compare(open(x.b, v, 0, depth + 1), apply(b, v), depth + 1, true, true)) return true;
+                if (compare(open_at(OpenSite::Conversion, x.b, v, depth + 1), apply(b, v),
+                            depth + 1, true, true)) return true;
             }
         }
         Id a_type = conversion_term_type(a, depth + 1);
@@ -2453,7 +2508,7 @@ private:
             step(depth, Work::Defeq);
             auto binder = terms[result];
             parameters.push_back(local(binder.a));
-            result = whnf(open(binder.b, parameters.back(), 0, depth + 1), depth + 1, true);
+            result = whnf(open_at(OpenSite::Conversion, binder.b, parameters.back(), depth + 1), depth + 1, true);
         }
         auto term = terms[result];
         auto head = term.op == Op::App ? terms[term.c] : term;
@@ -2745,8 +2800,8 @@ private:
             sort_of(lambda.a, depth + 1);
             check_types(lambda.a, function.a, depth + 1);
             Id argument = checking_local(term, expected, function.a);
-            term = open(lambda.b, argument, 0, depth + 1);
-            expected = open(function.b, argument, 0, depth + 1);
+            term = open_at(OpenSite::Binder, lambda.b, argument, depth + 1);
+            expected = open_at(OpenSite::Binder, function.b, argument, depth + 1);
         }
         check_types(infer(term, depth + 1), expected, depth);
     }
@@ -2940,20 +2995,20 @@ private:
         }
         case Op::App: {
             auto domain = application_telescope(infer_checked_term(e.a, depth + 1), depth + 1);
-            return open(domain.b, e.b, 0, depth + 1);
+            return open_at(OpenSite::CheckedApply, domain.b, e.b, depth + 1);
         }
         case Op::Pi: {
             auto domain = known_type_sort(e.a, depth + 1);
             Id argument = checking_local(id, missing, e.a);
-            auto codomain = known_type_sort(open(e.b, argument, 0, depth + 1), depth + 1);
+            auto codomain = known_type_sort(open_at(OpenSite::Binder, e.b, argument, depth + 1), depth + 1);
             return make(Op::Sort, level(LevelKind::IMax, domain, codomain));
         }
         case Op::Let:
-            return infer_checked_term(open(e.c, e.b, 0, depth + 1), depth + 1);
+            return infer_checked_term(open_at(OpenSite::Binder, e.c, e.b, depth + 1), depth + 1);
         case Op::Lam: {
             if (!checked_conversion_inference) return infer(id, depth + 1);
             Id argument = checking_local(id, missing, e.a);
-            Id body = open(e.b, argument, 0, depth + 1);
+            Id body = open_at(OpenSite::Binder, e.b, argument, depth + 1);
             Id body_type = infer_checked_term(body, depth + 1);
             return make(Op::Pi, e.a, close(body_type, argument, 0, depth + 1));
         }
@@ -2986,8 +3041,10 @@ private:
         cache_event(Cache::Infer, false, slot.epoch == epoch);
         Id type = infer_uncached(id, depth);
         slot = {epoch, id, type};
-        if (persistent && type < source_terms && !terms[type].loose && !terms[type].polymorphic)
-            pending_closed_input_types.emplace_back(id, type);
+        if (persistent && !terms[type].loose && !terms[type].polymorphic) {
+            if (type < source_terms) pending_closed_input_types.emplace_back(id, type);
+            else if (frontier_of(type) == 0) ++pending_temporary_closed_input_types;
+        }
         return type;
     }
     Id infer_uncached(Id id, unsigned depth) {
@@ -3006,13 +3063,17 @@ private:
         case Op::App: {
             if (iterative_application && (terms[e.a].op == Op::App || terms[e.b].op == Op::App))
                 return infer_application_tree(id, depth);
+            if (batch_infer_application && terms[e.a].op == Op::App && terms[terms[e.a].a].op == Op::App) {
+                Id type = infer_application_telescope(id, depth);
+                if (type != missing) return type;
+            }
             return infer_argument(infer(e.a, depth + 1), e.b, depth + 1);
         }
         case Op::Lam: case Op::Pi: {
             if (iterative_binders) return infer_binders(id, depth);
             Id domain = sort_of(e.a, depth + 1);
             Id v = checking_local(id, missing, e.a);
-            Id body = open(e.b, v, 0, depth + 1);
+            Id body = open_at(OpenSite::Binder, e.b, v, depth + 1);
             if (e.op == Op::Pi) return make(Op::Sort, level(LevelKind::IMax, domain, sort_of(body, depth + 1)));
             return make(Op::Pi, e.a, close(infer(body, depth + 1), v, 0, depth + 1));
         }
@@ -3020,7 +3081,7 @@ private:
             if (iterative_binders) return infer_binders(id, depth);
             sort_of(e.a, depth + 1);
             check_type(e.b, e.a, depth + 1);
-            return infer(open(e.c, e.b, 0, depth + 1), depth + 1);
+            return infer(open_at(OpenSite::Binder, e.c, e.b, depth + 1), depth + 1);
         case Op::Proj: return project_type(e, depth + 1);
         case Op::Nat: case Op::BigNat: case Op::BinaryNat:
             if (!nat_certified) throw Decline("natural literal requires the certified Nat inductive");
@@ -3038,7 +3099,51 @@ private:
     Id infer_argument(Id fn, Id arg, unsigned depth) {
         auto fn_type = application_telescope(fn, depth);
         check_type(arg, fn_type.a, depth);
-        return open(fn_type.b, arg, 0, depth);
+        return open_at(OpenSite::Apply, fn_type.b, arg, depth);
+    }
+    Id infer_application_telescope(Id id, unsigned depth) {
+        std::array<Id, 24> spine;
+        size_t count = 0;
+        Id head = id;
+        Id cursor_type = missing;
+        while (terms[head].op == Op::App) {
+            const auto& cached = inference_cache[(head * 2654435761u) >> 20];
+            if (head != id && memoize_inference && cached.epoch == epoch && cached.term == head) {
+                cursor_type = cached.type;
+                break;
+            }
+            auto app = terms[head];
+            if (count == spine.size() || terms[app.b].loose != 0) return missing;
+            spine[count++] = app.b;
+            head = app.a;
+        }
+        if (count < 3) return missing;
+        for (size_t i = 1; i < count; ++i) step(depth, Work::Infer);
+        if (cursor_type == missing) cursor_type = infer(head, depth + 1);
+
+        std::array<Id, 24> arguments;
+        size_t applied = 0;
+        // Pi bodies retain their original binder indices until a domain or
+        // the result is required. Extra outer arguments do not occur there.
+        auto materialize = [&](Id expression) {
+            size_t keep = std::min<size_t>(applied, terms[expression].loose);
+            if (keep == 0) return expression;
+            auto values = std::span(arguments).subspan(applied - keep, keep);
+            if (keep == 1) return open_at(OpenSite::Apply, expression, values.front(), depth + 1);
+            return open_many(expression, values, depth + 1);
+        };
+        for (size_t i = count; i > 0; --i) {
+            auto binder = terms[cursor_type];
+            if (binder.op != Op::Pi) {
+                binder = application_telescope(materialize(cursor_type), depth + 1);
+                applied = 0;
+            }
+            Id argument = spine[i - 1];
+            check_type(argument, materialize(binder.a), depth + 1);
+            arguments[applied++] = argument;
+            cursor_type = binder.b;
+        }
+        return materialize(cursor_type);
     }
     Expr application_telescope(Id fn, unsigned depth) {
         auto fn_type = terms[whnf(fn, depth, true)];
@@ -3081,7 +3186,7 @@ private:
                     break;
                 }
                 check_types(type, frame.domain, depth + 1);
-                type = open(frame.body, arg, 0, depth + 1);
+                type = open_at(OpenSite::Apply, frame.body, arg, depth + 1);
                 if (app != id && memoize_inference && terms[app].loose == 0)
                     inference_cache[(app * 2654435761u) >> 20] = {epoch, app, type};
                 pending.pop_back();
@@ -3100,11 +3205,11 @@ private:
             Id domain_sort = sort_of(e.a, depth + 1);
             if (e.op == Op::Let) {
                 check_type(e.b, e.a, depth + 1);
-                cursor = open(e.c, e.b, 0, depth + 1);
+                cursor = open_at(OpenSite::Binder, e.c, e.b, depth + 1);
             } else {
                 Id variable = local(e.a);
                 pending.push_back({e.op, e.a, domain_sort, variable});
-                cursor = open(e.b, variable, 0, depth + 1);
+                cursor = open_at(OpenSite::Binder, e.b, variable, depth + 1);
             }
         }
         Id type = infer(cursor, depth + 1);

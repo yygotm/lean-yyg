@@ -577,6 +577,30 @@ ScopecheckのCPU時間は同じバイナリの従来設定から55.84%減った�
 
 同じバイナリで固定Initの全入力を受理した。InitのSHA-256は `08ba5bcf28eed731b5861392c6e13b1a35f1ffef94d1f1872230b3f895636883`。CPU 133.89秒、壁時計133.91秒、最大RSS 437,432 KiB。小規模493件は正例234件受理・24件保留、反例154件拒否・81件保留。20秒で打ち切った正例2件は同一構成で個別に再実行し、全件を照合した。`magma-list-pair-n7` と `magma-string-pair-n9` が保留から受理に変わり、誤判定と既存判定の退行は0件だった。固定Mathlib全体も同構成で再検査を開始した。バイナリSHA-256は `57a1ff7b2a7e0aa2769d845c8c94c81f2fb17ce5d969ed12d1cf58fc4e9c6233`。ログは `profile/arena-core-cb9adefe/init.finite-retry.log`、`profile/corpus-finite-retry-verified.json`、`profile/stage-mathlib-finite-retry-corrected.log`。
 
+固定Stdの全入力も同じバイナリが受理した。SHA-256は `8eb5251da0805458e36a54e08f2f44404dbe969809aa1dee4bdb1029c7bd1b59`。CPU 187.08秒、壁時計187.11秒、最大RSS 716,912 KiB。ログは `profile/arena-core-cb9adefe/std.finite-retry.log`。
+
+独自の代入命令列も試した。構文上閉じた値を同じ入力式へ何度も代入する場合に、束縛の深さを解決した最大64命令の列を作り、残る項だけを後順で組み立てる。同じバイナリの有効・無効を各3回比較し、固定Mathlib先頭2,325,731行はCPU中央値が4.74秒から4.73秒、8,441,206行は21.71秒から21.19秒だった。後者の最大RSS中央値は263,156 KiBから263,528 KiB。全試行で受理したが、競争力の目標に対して短縮が小さく、試作の構成で計測を終えた。ログは `profile/substitution-programs/prefix-{2325731,8441206}.tsv`、ソースは `profile/source-snapshots/substitution-programs-1b7bf70.tar`（SHA-256 `5132c151e43977e863e7bca0f5d00fa65dbff4146b59142edd3d2f50e3a33514`）。
+
+### 固定Mathlibの96,218,747行目と宣言別の計測
+
+同じ構成の全体検査はUTF-8の停止点を越え、96,218,746行まで受理した。次の停止宣言は `_private.Mathlib.AlgebraicGeometry.EllipticCurve.Affine.AddSubMap.0.WeierstrassCurve.Affine.Point.sym2x_add_sub_eq_addSubMap_sym2x._proof_1_12`。CPU 787.76秒、壁時計787.83秒、最大RSS 2,505,840 KiB。固定LeanとScopecheckは独立依存閉包224,781行を受理した。SHA-256は `20bc76a48467535d56fff6d62f6b03004081e9eff41baa566828484d7c664bd9`。
+
+自然数の両シフトを全体環境と同様に検査済みにした依存閉包（SHA-256 `b1ac033991ae69981b85596ee09b2b901d7c1165db3186ecaae0e6fd4428968f`）では、局所文脈付き遅延WHNFとその簡約経路キャッシュを使うと、逐次βと一括βの両方が受理した。最大深さは両方404で、対象宣言のCPUは逐次0.505秒、一括0.372秒。作業量を指定したスコープ付き再試行では、逐次βが保留した場合に一括βも独立した同じ上限で試す。小規模493件の判定は全件維持した。ログは `profile/add-sub-map-sym2x-natives-replay.log`、`profile/corpus-scoped-both-filewise.json` と `profile/stage-mathlib-scoped-both.log`。
+
+`--declaration-times` は受理した宣言をCPU時間で並べ、上位件数の累積時間を出力する。固定Mathlib先頭19,404,493行・133,077宣言（SHA-256 `dbc5386adb8ffc064cad96225e1c29f534a99986ec255da05e9f0ee34671720c`）の処理別計測では、プロセスCPU92.01秒のうち上位1件は3.5%、10件は16.9%、100件は27.2%、1,000件は39.8%だった。最上位は `exists_continuousLinearEquiv_fderivWithin_symm_eq` の3.177秒。処理別CPUは読込と項構築2.75秒、型変換58.22秒、その他のカーネル処理31.04秒。workは `open` 539.1M、`batch_substitute` 620.6M、宇宙の代入と検証209.1M、`infer` 57.7Mだった。8,441,206行に宣言別タイマーだけを付けたCPUは21.59秒と22.89秒、外した場合は21.54秒と21.45秒。ログは `profile/declaration-times/`。
+
+先頭8,441,206行で `--open-sites` を使うと、単項代入の178.03M workのうち、適用の型推論が93.77M、束縛子の検査・推論が65.25M、変換からの直接呼び出しが7.14M、簡約からの直接呼び出しが10.52M、その他が1.36Mだった。適用の集計には検査済み部分項の型取得も含む。ログは `profile/open-sites-8441206.log`。
+
+`--batch-open-after=64` は、一回の多項代入で複合節を64件訪ねた後、その演算内で残りの共有部分をメモ化する。`--fused-open-cache` を併用すると宇宙引数との融合代入も計測でき、通常の代入とはキャッシュ照合を分ける。固定先頭2,325,731行の各2回のCPU中央値は、無効4.64秒、常時4.62秒、64節後4.58秒。融合のみは4.86秒、融合と適応キャッシュは4.95秒。独立42件は各構成で正例21件受理、反例4件拒否・17件保留で一致した。通常の全体検査は既存の設定で行った。ログは `profile/adaptive-batch-open/`。
+
+`--batch-infer-application` は、3引数以上の適用で関数型の残りを毎回実体化せず、各引数の領域型を必要な時点で具体化する。残りの型が構文上のPiでなくなった時点と最終結果で、それまでの引数をまとめて代入する。固定先頭8,441,206行で交互に各3回計測し、全試行で受理した。CPU中央値は21.38秒から19.12秒（10.6%短縮）、壁時計は21.38秒から19.13秒、最大RSSは262,832 KiBから262,000 KiB。別の処理別計測で通常の適用推論の単項代入workは65.67Mから7.14M、単項代入全体は178.03Mから120.56Mへ減った。一括代入workは122.92Mから192.98Mに増えた。依存する引数の正例は両カーネルが受理し、先行引数を差し替えた反例は固定Leanが拒否、Scopecheckが保留した。ログは `profile/batch-infer-application/`。
+
+適用列の変更前後を固定先頭461,789行（SHA-256 `863143e506fe8b1c1ddca997fb28daac008b808dff2ac90a867cd3628ec5c2c8`）でCallgrind計測し、両構成で受理した。命令参照数は4,298,912,852から4,226,831,258（1.7%減）。この値は短い入力の計測で、Arenaの命令数とは測定方式も異なる。ログは `profile/batch-infer-application/callgrind-*`。
+
+先頭8,441,206行の閉じた入力型キャッシュでは、12,859件の入力式の型を保存し、183,675回再利用した。結果型自体は閉じていたが、一時領域にあるため保存しなかった推論は754,363回。これは成功した宣言内の推論回数で、相異なる入力式の件数ではない。ログは `profile/persistent-type-counts-prefix-8441206.log`。
+
+ラムダ検査の束縛子列にも遅延代入を試した。固定先頭2,325,731行の各2回では、CPU中央値が基準4.94秒、ラムダ側の試作10.96秒、適用列との併用10.44秒だった。全試行で受理した。ラムダ側は速度が悪化したため採用を見送った。ログは `profile/batch-check-binders/`、ソースのSHA-256は `14f0c06690c61938cacd290b5988171cbc2a27e3a8c0d22cf7d72aaa2b67992f`。
+
 ### 同一ArenaデプロイでのMathlib全体
 
 公式結果を2026/12/31 17:43 JST公開の revision `cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8` から取得した。命令数のGは10億、Tは1兆。Arenaの順位表は60億命令あたり1仮想秒で表示する。Scopecheck接頭辞のローカル計測値との倍率は算出していない。[公式順位表と計測方式](https://arena.lean-lang.org/)
