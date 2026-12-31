@@ -505,6 +505,9 @@ public:
         if (retry_held_arithmetic && declaration.kind == DeclKind::Def)
             declaration.nat_iteration_arity = nat_iterator_arity(declaration);
         env.emplace(name, std::move(declaration));
+        // An ordinary declaration cannot also introduce the inductive
+        // required by natVal. Merely declaring the name is still allowed.
+        if (name == nat_name) incompatible_nat_literal = true;
         if (name == out_param || name == semi_out_param || name == opt_param || name == auto_param)
             certify_annotation(env.at(name));
         if (native_naturals && nat_certified &&
@@ -1712,6 +1715,7 @@ private:
     };
     std::unordered_map<Id, Container> containers;
     bool nat_certified = false;
+    bool incompatible_nat_literal = false, incompatible_string_literal = false;
     bool add_certified = false, mul_certified = false, pow_certified = false, beq_certified = false;
     bool mul_step_adds_term_last = false;
     bool sub_certified = false, shift_left_certified = false, shift_right_certified = false;
@@ -3980,7 +3984,10 @@ private:
             return infer(open_at(OpenSite::Binder, e.c, e.b, depth + 1), depth + 1);
         case Op::Proj: return project_type(e, depth + 1);
         case Op::Nat: case Op::BigNat: case Op::BinaryNat:
-            if (!nat_certified) throw Decline("natural literal requires the certified Nat inductive");
+            if (!nat_certified) {
+                Json::require(!incompatible_nat_literal, "natural literal conflicts with the declared Nat type");
+                throw Decline("natural literal requires the certified Nat inductive");
+            }
             return make(Op::Const, nat_name);
         case Op::String: case Op::Bytes: return literal_type(e.op, depth + 1);
         }

@@ -10,6 +10,8 @@ inline Id Kernel::literal_type(Op op, unsigned depth) {
     auto name = [&](LiteralName item) { return literal_names[item]; };
     Id family = name(string ? StringName : ByteArrayName);
     if (certified) return make(Op::Const, family);
+    Json::require(!string || !incompatible_string_literal,
+                  "string literal conflicts with the declared String type");
 
     Id constructor = name(string ? StringMk : ByteArrayMk);
     auto structure = structures.find(family);

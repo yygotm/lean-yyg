@@ -611,6 +611,18 @@ inline void Kernel::check_inductive_once(std::vector<Inductive> groups, std::vec
                                                           eta_family, member.k, index >= declared,
                                                           std::move(member.rules)});
     }
+    // Record only decisive shape conflicts after checking the entire block.
+    // A missing certificate alone does not establish an invalid literal.
+    if (declared == 1 && type.name == nat_name && !nat_certified) {
+        const auto& ctors = group.constructors;
+        incompatible_nat_literal = !type.params.empty() || group.parameters || group.indices || prop ||
+            ctors.size() != 2 || ctors[0].decl.name != nat_zero || ctors[1].decl.name != nat_succ ||
+            ctors[0].fields != 0 || ctors[1].fields != 1;
+    }
+    if (declared == 1 && type.name == literal_names[StringName]) {
+        const auto& ctors = group.constructors;
+        incompatible_string_literal = ctors.empty() || (ctors.size() == 1 && ctors[0].fields == 0);
+    }
     if (declared == 1 && group.indices == 0 && !group.impredicative)
         containers.emplace(type.name, Container{group.parameters, std::move(groups.front().constructors), always_data});
 }
