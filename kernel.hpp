@@ -280,6 +280,7 @@ public:
     bool recursive_proof_types = false;
     bool eta_proof_fields = false;
     bool prefer_proof_conversion = false;
+    bool prioritize_retries = false;
     bool eta_known_sort = true;
     bool early_proof_comparison = false;
     bool early_typed_proofs = false;
@@ -359,6 +360,10 @@ public:
                     output << "check_attempt_failure mode_bits=" << mode << " budget=" << budget
                            << " cache_ways=" << ways << " reason=" << reasons[i] << " attempts=" << failure.attempts
                            << " cpu=" << static_cast<double>(failure.ticks) / CLOCKS_PER_SEC << '\n';
+                if (totals.recovered[i])
+                    output << "check_recovery mode_bits=" << mode << " budget=" << budget
+                           << " cache_ways=" << ways << " first_failure=" << reasons[i]
+                           << " accepted=" << totals.recovered[i] << '\n';
             }
         }
     }
@@ -368,8 +373,10 @@ public:
         Json::require(terms[declaration.type].loose == 0 &&
                       (declaration.value == missing || terms[declaration.value].loose == 0),
                       "unbound de Bruijn index in a declaration");
+        first_failure = AttemptFailure::Count;
         if (!prefer_proof_conversion || (recursive_proof_types && eta_proof_fields) ||
-            !check_preferred_proofs(declaration)) check_default_body(declaration);
+            (!check_preferred_proofs(declaration) &&
+             !(prioritize_retries && check_priority_retries(declaration)))) check_default_body(declaration);
         Id name = declaration.name;
         if (retry_held_arithmetic && declaration.kind == DeclKind::Def)
             declaration.nat_iteration_arity = nat_iterator_arity(declaration);
@@ -409,6 +416,49 @@ private:
         } catch (const Invalid&) {
             return false;
         }
+    }
+    // An unsuccessful probe never decides a declaration. Each check_body
+    // starts a new epoch, and the full original fallback remains available.
+    bool check_priority_retries(const Decl& declaration) {
+        const bool depth = first_failure == AttemptFailure::Depth;
+        if (!depth && first_failure != AttemptFailure::Work) return false;
+        if (depth && retry_scoped_input_typing && !scoped_input_typing &&
+            check_with_scoped_input_retry(declaration)) return true;
+        if (retry_suspended_spines && !compare_suspended_spines &&
+            check_with_conversion_retry(declaration, ConversionRetry::SuspendedSpines)) return true;
+        if (depth) {
+            if (retry_binary_inputs && native_binary_arithmetic &&
+                check_with_restricted_reduction(declaration, false, false, false)) return true;
+            if (retry_held_arithmetic && hold_numeric_head && native_flags()) {
+                if (check_with_restricted_reduction(declaration, true, false, false)) return true;
+                if (retry_iterative_typing && (!iterative_application || !iterative_binders) &&
+                    check_with_restricted_reduction(declaration, true, true, true)) return true;
+            }
+            return false;
+        }
+        if (batch_beta && retry_beta && retry_recursive_proof_types) {
+            struct Restore {
+                Kernel& kernel;
+                bool types;
+                ~Restore() {
+                    kernel.batch_beta = true;
+                    kernel.recursive_proof_types = types;
+                }
+            } restore{*this, recursive_proof_types};
+            batch_beta = false;
+            recursive_proof_types = true;
+            try {
+                check_body(declaration);
+                return true;
+            } catch (const Decline& failure) {
+                if (std::string_view(failure.what()) != "kernel work limit") return false;
+            } catch (const Invalid&) {
+                return false;
+            }
+        } else return false;
+        if (proof_retry_budget && check_with_proof_budget(declaration)) return true;
+        return retry_scoped_whnf && scoped_retry_budget && !defer_scoped_whnf &&
+               check_with_scoped_whnf_retry(declaration);
     }
     void check_default_body(const Decl& declaration) {
         scoped_retry_failure.clear();
@@ -529,12 +579,14 @@ private:
         return attempt(false) || (scoped_retry_budget && restore.batch && attempt(true));
     }
     enum class AttemptFailure : size_t { Depth, Work, Conversion, Rejected, Other, Count };
+    AttemptFailure first_failure = AttemptFailure::Count;
     struct CheckAttemptTotals {
         struct Failure { uint64_t attempts = 0; std::clock_t ticks = 0; };
         uint64_t accepted = 0, unsuccessful = 0;
         uint64_t accepted_work = 0, unsuccessful_work = 0;
         std::clock_t accepted_ticks = 0, unsuccessful_ticks = 0;
         std::array<Failure, static_cast<size_t>(AttemptFailure::Count)> failures;
+        std::array<uint64_t, static_cast<size_t>(AttemptFailure::Count)> recovered{};
     };
     std::map<std::array<unsigned, 3>, CheckAttemptTotals> check_attempts;
     CheckAttemptTotals& current_check_attempt() {
@@ -557,7 +609,6 @@ private:
         bool accepted = false;
         AttemptFailure reason = AttemptFailure::Other;
         void record_failure() {
-            if (!totals) return;
             try {
                 throw;
             } catch (const Decline& failure) {
@@ -1039,7 +1090,10 @@ private:
             temporary_closed_input_types += pending_temporary_closed_input_types;
             if (profile_closed_input_types) record_closed_input_profile(saved);
         } catch (...) {
-            attempt.record_failure();
+            if (measure_check_attempts || (prioritize_retries && first_failure == AttemptFailure::Count)) {
+                attempt.record_failure();
+                if (first_failure == AttemptFailure::Count) first_failure = attempt.reason;
+            }
             collect_closed_input_types = false;
             pending_closed_input_types.clear();
             pending_temporary_closed_input_types = 0;
@@ -1053,6 +1107,8 @@ private:
         pending_closed_input_profile.clear();
         end_declaration(saved);
         attempt.accepted = true;
+        if (attempt.totals && first_failure != AttemptFailure::Count)
+            ++attempt.totals->recovered[static_cast<size_t>(first_failure)];
     }
     void check_body_once(const Decl& declaration) {
         Id universe = sort_of(declaration.type, 0);

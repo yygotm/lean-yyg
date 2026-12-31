@@ -954,6 +954,7 @@ int main(int argc, char* argv[]) {
         else if (arg == "--recursive-proof-types") export_file.kernel.recursive_proof_types = true;
         else if (arg == "--eta-proof-fields") export_file.kernel.eta_proof_fields = true;
         else if (arg == "--prefer-proof-conversion") export_file.kernel.prefer_proof_conversion = true;
+        else if (arg == "--prioritize-retries") export_file.kernel.prioritize_retries = true;
         else if (arg == "--recheck-eta-field-types") export_file.kernel.eta_known_sort = false;
         else if (arg == "--early-proof-comparison") export_file.kernel.early_proof_comparison = true;
         else if (arg == "--early-typed-proofs") export_file.kernel.early_typed_proofs = true;
@@ -1128,7 +1129,7 @@ int main(int argc, char* argv[]) {
                          "[--long-nat-chains] [--retry-extended-lazy-delta] "
                          "[--lazy-nat-successor] [--defer-closed-whnf] [--defer-scoped-whnf] [--retry-scoped-whnf] "
                          "[--no-wide-retry] [--recursive-proof-types] [--eta-proof-fields] [--recheck-eta-field-types] "
-                         "[--prefer-proof-conversion] "
+                         "[--prefer-proof-conversion] [--prioritize-retries] "
                          "[--no-eta-proof-field-retry] [--no-recursive-proof-retry] "
                          "[--sequential-iota] [--sequential-beta] [--beta-closures] [--beta-iota-branch] [--direct-iota] "
                          "[--fused-beta-substitution] [--no-beta-retry] "
