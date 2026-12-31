@@ -1,0 +1,13 @@
+/scopecheck
+/scopecheck.exe
+/build/
+/corpus/
+/profile/
+/fixed-exports/
+__pycache__/
+*.pyc
+*.ndjson
+*.tar
+*.tar.gz
+*.olean
+*.callgrind

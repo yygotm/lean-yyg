@@ -1,0 +1,516 @@
+# Scopecheck
+
+Lean 4 の NDJSON エクスポートを検査する、独立した C++20 チェッカーの試作。公開の Lean 仕様と Arena の入出力契約を参照して実装した。
+[Lean エクスポート形式](https://lean-lang.org/doc/reference/latest/External-Kernels/) · [Arena 提出仕様](https://github.com/leanprover/lean-kernel-arena#contributing-checkers)
+
+## 実装
+
+- 入力式を16バイトのノードとして保持する。開いた de Bruijn 添字の上限と宇宙変数の有無を記録し、置換で変化しない部分木を読み飛ばす。一時式には、その式が参照するローカル変数の最大番号も保持する。
+- 宣言の検査中は、束縛を開く置換、型推論、宇宙変数の具体化、型変換を完全一致するキーで再利用する。宣言が終わると一時式とキャッシュの有効範囲を切り替える。
+- 公式エクスポーターが頻出のアプリケーションなどを出力する際の字句配列を直接読み取る。他のフィールド順や空白は汎用の JSON 読取器で処理する。
+- 相互帰納型と、検査済みの添字なしコンテナを用いる入れ子帰納型を扱う。元の型とコンテナのコンストラクタから recursor の型と計算規則を組み立て直し、入力と照合する。商型も入力された型を組み立て直した型と照合する。
+- 自然数リテラルは `Nat` の宣言を確認してから処理する。ネイティブ評価は、対応する宣言の定義的等式を確かめてから使う。文字列とByteArrayのデータ射影は、検査済みのコンストラクタ署名を通して計算する。
+- 型変換では、共通の関数を展開する前に引数の一致を試す。一時式を呼び出し間で共有し、連続した β 簡約や recursor 規則の束縛をまとめて置換する。宣言が一括 β 方式の制限に達した場合は、同一の上限で逐次方式を試す。
+
+## Linux での実行
+
+C++20 コンパイラと GNU Make が必要。検証スクリプトには Python 3 が必要。
+
+```sh
+make -j1
+./scopecheck --stats path/to/export.ndjson
+python3 check_corpus.py ./scopecheck path/to/extracted/arena-corpus
+python3 check_stages.py ./scopecheck path/to/fixed-exports
+python3 bench_fragment.py ./scopecheck
+python3 bench_fragment.py ./scopecheck --shared
+```
+
+終了値は受理が `0`、拒否が `1`、未対応・作業上限による保留が `2`、実行エラーが `3`。`--load-only` は読み取り診断用で、最後まで読み取った場合も `2` を返す。
+[Arena 小規模テスト集](https://arena.lean-lang.org/lean-arena-tests.tar.gz)
+
+`--progress-every=1000000` を指定すると、100万行ごとに検査を終えた位置と宣言数を標準エラーへ出す。`--load-only` で報告するのは読み取った行数。
+`check_corpus.py --filewise` は、小規模パックの集計に各ファイルの終了値と保留・拒否理由を追加する。
+
+大きな自然数を検査したLinux構成では、GMPのC/C++ヘッダとライブラリを使う。
+
+```sh
+make -B -j1 CPPFLAGS=-DSCOPECHECK_GMP LDLIBS='-lgmpxx -lgmp'
+```
+
+## 2026-12-31 11:20 までの検証
+
+Arena の集計は無効入力の誤受理、有効入力の誤拒否、Mathlib の検査命令数の順に比較する。表の時間は、命令数を60億命令/秒で換算した値。
+[公式順位表](https://arena.lean-lang.org/) · [Mathlib の検査結果](https://arena.lean-lang.org/test/mathlib/) · [集計ワークフロー](https://github.com/leanprover/lean-kernel-arena/actions/runs/52790375487)
+
+| 順位 | チェッカー | 実装言語 | Mathlib |
+|---:|---|---|---:|
+| 1 | lojok | Mojo | 10.7 s |
+| 2 | lean-meat | Rust | 11.1 s |
+| 3 | bee-lean | Rust | 12.3 s |
+| 4 | diesis | C# | 13.9 s |
+| 5 | doppio | x86-64 assembly | 16.5 s |
+| 6 | pluplu | C++ | 26.0 s |
+| 7 | orleans | Rattle | 27.5 s |
+| 8 | sieve | Rust | 29.5 s |
+| 9 | lean-jl | Julia | 29.8 s |
+| 10 | blean | Blood | 35.0 s |
+
+取得済みの公式小規模テスト493件では、有効258件中189件を受理し、無効235件中135件を拒否した。誤判定0件、保留169件。
+
+| 生成入力（2026-12-31 08:42時点の実装） | 最適化あり | 比較対象 | CPU 時間 |
+|---|---:|---|---:|
+| 直線的な適用列、約3.5 MB | 10.65 ms | 頻出行の直接読取を無効化 | 19.23 ms |
+| 束縛変数を含む共有部分式、約136 KB | 1.96 ms | 開く置換のキャッシュを無効化 | 30.90 ms |
+
+各値は Ubuntu 上の単一チェッカープロセスの CPU 時間を5回測った中央値で、プロセス起動を含む。生成入力は各最適化を個別に測るためのもので、Arena 全体の性能値は未計測。Linux ホストではユーザー権限で `perf stat -e instructions` を利用できなかった。
+
+## 固定した Mathlib エクスポート
+
+Arena が指定する Mathlib `59eeb892afd065d2c2235b764388c2ea2f47e00b` を Lean `4.38.0-rc1` の `leanexport` でエクスポートした。全体入力は6,744,548,877バイト。Linux 側の保存先は `/mnt/d96data/scopecheck-arena-20261231`。
+[Arena の Mathlib テスト定義](https://github.com/leanprover/lean-kernel-arena/blob/3d1b4936/tests/mathlib.yaml)
+
+全体入力のSHA-256は `69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290`。
+
+| 入力 | 最初に保留した行 | 宣言 |
+|---|---:|---|
+| Init.Prelude | 6,367 | `USize.size_eq` |
+| Init | 166,042 | `_private.Init.Data.Nat.Bitwise.Lemmas.0.Nat.two_pow_succ_sub_succ_div_two._proof_1_1` |
+| Std | 144,567 | `_private.Init.Data.Nat.Bitwise.Lemmas.0.Nat.two_pow_succ_sub_succ_div_two._proof_1_1` |
+| Lean | 98,592 | `_private.Std.Data.DTreeMap.Internal.Balancing.0.Std.DTreeMap.Internal.Impl.balanceL._proof_12` |
+| Mathlib | 461,790 | `Finset.sum_sigma` |
+
+固定した Mathlib の先頭461,789行、5,688宣言は公式 Lean と Scopecheck の両方で受理した。Linux 上の同一コアで同じ接頭辞を5回ずつ検査した CPU 時間の中央値は、標準設定が367.8 ms、一括βを無効化すると405.4 ms、一時式の共有を無効化すると426.7 msだった。一括置換内の追加キャッシュは369.2 msだったため、オプション扱いとした。
+
+計測と保留箇所の診断は外付けSSDの `profile/` に保存した。Mathlib 全体の完走と Arena の命令数計測は未達成。ローカルの `perf` ではユーザー権限で命令数を取得できなかった。
+
+## 2026-12-31 の再プレイと進展
+
+`--diagnose-line=N` は、指定行の直前までを通常の方法で検査する。その環境で対象宣言の本体を一括βと逐次βで再プレイし、対象を環境に登録せず終了する。診断モードの終了値は `2`。通常の速度計測ではこのオプションを外す。
+
+```sh
+root=/mnt/d96data/scopecheck-arena-20261231
+./scopecheck --diagnose-line=6367 "$root/Init.Prelude.ndjson"
+./scopecheck --wide-caches --cache-failed-equalities --diagnose-line=166042 "$root/Init.ndjson"
+./scopecheck --wide-caches --cache-failed-equalities --diagnose-line=461790 "$root/mathlib-59eeb892.ndjson"
+```
+
+診断は消費した作業量を処理種別ごとに集計し、キャッシュのヒット、当該スコープ内でのキー衝突、新規または古いスコープのスロットを記録する。δ展開の件数は定義名ごとに集計する。異なる展開スロットの数には、同値でも別の位置にある宇宙引数列が含まれる。
+
+| 固定した対象 | 診断結果 | 通過した変更 |
+|---|---|---|
+| `USize.size_eq` | 変更前の一括βでは作業量100万のうち719,453が束縛操作。変更後は合計1,418で受理 | 自然数演算が飽和するまでδ展開を遅らせる |
+| `Nat.two_pow_succ_sub_succ_div_two._proof_1_1` | 拡張キャッシュの逐次βで受理 | キャッシュ競合を減らし、逐次βで再試行 |
+| `Finset.sum_sigma` | 拡張キャッシュで変換の失敗結果も再利用すると受理 | 同じ向き・変換モードの失敗結果を同じ宣言内で再利用 |
+
+標準設定の停止位置は次のとおり。検査上限に達した通常宣言では拡張キャッシュと失敗結果の再利用を有効にして再試行する。
+
+| 入力 | 検査結果 |
+|---|---|
+| Init.Prelude | 全68,416行、2,011宣言を受理 |
+| Init | 235,251行目の `Array.toList_filter'` で再帰深度上限 |
+| Std | 215,511行目の `Array.toList_filter'` で再帰深度上限 |
+| Lean | 253,218行目の `_private.Std.Data.DTreeMap.Internal.Balancing.0.Std.DTreeMap.Internal.Impl.balanced_doubleL._proof_1_1` で作業量上限 |
+| Mathlib | 609,598行目の `Subalgebra.algebra'._proof_3` で型変換を保留 |
+
+Mathlib の先頭609,597行、7,146宣言を公式 Lean と Scopecheck の両方で受理した。この固定接頭辞を3回ずつ検査したプロセス CPU 時間の中央値は、必要時にキャッシュを拡張する標準設定で2.094秒、最初から `--wide-caches --cache-failed-equalities` を指定した設定で0.936秒だった。
+
+公式小規模テスト493件では正例192件を受理し、反例135件を拒否した。誤判定0件、保留166件。未定義動作検出付きビルドでも同じ内訳だった。明示スタックの適用・束縛処理と、一段ずつ展開するδ変換を試した。Mathlib の最初の停止宣言は標準設定から進まなかったため、比較用オプションとして残した。
+
+## 2026-12-31 の構造体と型変換の検証
+
+| 固定 Mathlib の行 | 宣言 | 確認した変更 |
+|---:|---|---|
+| 609,598 | `Subalgebra.algebra'._proof_3` | 構造体の型と先行フィールドの変換を確認し、同じ命題を持つ依存フィールドを証明無関係性で照合 |
+| 610,326 | `IntermediateField.algebra'` | 同じ宇宙式と同じ宇宙引数列を宣言内で共有 |
+| 610,674 | `FiniteGaloisIntermediateField` | 仮登録した帰納型と一時式を巻き戻し、別の型変換戦略で正性と規則を再検査 |
+| 621,212 | `IsUnit.unit_of_val_units` | 構造体の η 比較が射影を経由して同じ比較に戻る循環を打ち切り |
+| 778,865 | `LinearMap.llcomp._proof_4` | 証明の型の比較でも証明無関係性を使う再試行を追加 |
+| 791,405 | `LinearMap.lflip` | 拡張キャッシュの容量を増やし、置換の衝突を減らして100万の作業量上限内で受理 |
+| 1,991,822 | `Polynomial.coeff_mul_X_pow._proof_1_1` | 認証済みの自然数演算を多倍長で縮約し、再プレイで一括β・逐次βともに受理 |
+| 2,573,334 | `IntermediateField.Lifts.union._proof_2` | 型変換で検査済みの部分式の型を取り出し、入力検査と分けたキャッシュで再利用 |
+| 3,120,652 | `Field.finSepDegree_eq_finrank_of_isSeparable` | 証明項を展開する前に証明の型を照合し、逐次βの再プレイで受理 |
+| 3,790,265 | `MvPolynomial.degrees_def` | 同一ヘッドの引数比較の探索を制限し、未決のときに縮約へ切り替えて一括β・逐次βともに受理 |
+| 3,961,764 | `MvPolynomial.finSuccEquiv_eq` | K 縮約の前提となる型の比較に証明無関係性を適用 |
+| 4,968,302 | `Complex.cos_bound._proof_1_4` | 認証済み自然数演算を二進の多倍長整数で計算し、一括β・逐次βともに受理 |
+
+標準設定の全体実行は791,405行目の `LinearMap.lflip` で作業量上限に達した。拡張キャッシュだけの実行は855,899行目の `IntermediateField.val` で同じ上限に達した。以下の診断構成では固定 Mathlib の先頭3,961,763行、34,315宣言を公式 Lean `leanchecker --from-export` と Scopecheck の両方で受理した。全体を渡した実行の停止宣言は3,961,764行目の `MvPolynomial.finSuccEquiv_eq`。
+
+```sh
+root=/mnt/d96data/scopecheck-arena-20261231
+./scopecheck --wide-caches --wide-cache-bits=20 --cache-failed-equalities \
+  --work-budget=8000000 --native-big-nat --checked-conversion-inference \
+  --project-before-beta --cache-eta-context-failures --early-proof-comparison --bounded-spine-search \
+  --stats "$root/mathlib-59eeb892.ndjson"
+```
+
+後半の設定は診断用。既定の作業量上限は100万。再プレイでは、置換・抽象化・持ち上げ・一括置換の作業量を個別に出力する。詳しい再プレイと通過記録は外付けSSDの `profile/` に保存した。
+
+K 縮約と二進の多倍長演算を追加した診断構成では、固定 Mathlib の先頭4,977,168行、41,412宣言を両チェッカーが受理した。全体実行は4,977,169行目の `Real.sin_pos_of_pos_of_le_one._proof_1_3` で再帰深度上限に達した。
+
+接頭辞の SHA-256 は `06796d8385aa69a421257e00c4f7bf3acda0be74e9172b354df8fd40abc20c33`。停止宣言では、自然数除算の繰り返し減算と、実数の加算・累乗の展開が集中した。独立入力 `profile/division-probe/` では `Nat.div 35 7 = 5` を両者が受理した。`Nat.div 30000 7 = 4285` は固定 Lean が受理し、Scopecheck は再帰深度上限で保留した。
+
+```sh
+root=/mnt/d96data/scopecheck-arena-20261231
+gmp="$root/profile/gmp-dev/extracted/usr"
+g++ -std=c++20 -O3 -DNDEBUG -DSCOPECHECK_GMP \
+  -I"$gmp/include" -I"$gmp/include/x86_64-linux-gnu" main.cpp \
+  "$gmp/lib/x86_64-linux-gnu/libgmpxx.a" "$gmp/lib/x86_64-linux-gnu/libgmp.a" \
+  -o "$root/profile/scopecheck-gmp"
+"$root/profile/scopecheck-gmp" --stats \
+  --wide-caches --wide-cache-bits=20 --cache-failed-equalities --work-budget=8000000 \
+  --gmp-nat --checked-conversion-inference --project-before-beta --cache-eta-context-failures \
+  --early-proof-comparison --bounded-spine-search --share-comparison-binders \
+  --bidirectional-binders --proof-aware-k "$root/mathlib-59eeb892.ndjson"
+```
+
+GMP の Ubuntu パッケージ `2:6.3.0+dfsg-5ubuntu2` は外付けSSDに展開した。`verify_conversion.py` を `--gmp` 付きで実行し、K 縮約の正例と反例、指数65,000の累乗を含む二進演算を固定 Lean と照合した。シフト・累乗、桁境界の比較、切り捨て減算、乗算、0除算の正例6件を両者が受理し、結果を変更した反例6件を両者が拒否した。
+
+独立した自然数のテストでは、桁上がりを含む加算、乗算、桁借りとゼロ切り詰めを含む減算、累乗、左シフトの6件を両チェッカーが受理した。各等式の右辺を1増やした6件は両チェッカーが拒否した。`verify_big_naturals.py` は固定 Lean の bin ディレクトリからエクスポートして両方を実行する。
+
+置換を引数ごとに遅らせる試作は、束縛変数、宇宙引数、依存フィールドの正例各1件を受理し、変異反例3件を保留した。公式 Lean は正例3件を受理し、反例3件を拒否した。固定接頭辞の比較では、試作を有効にすると3,120,652行目で作業量上限に達した。基準設定は接頭辞を受理し、単一コアでのプロセス CPU 時間は18.41秒だった。試作は比較用のオプションに留めた。
+
+小規模テスト493件では標準設定で正例258件中195件を受理し、63件を保留。反例235件中149件を拒否し、86件を保留。誤判定は0件だった。
+
+GMP を含む診断構成の同じ493件では、正例201件を受理し、反例152件を拒否した。正例57件、反例83件を保留し、誤判定は0件だった。未定義動作検出付きビルドも同じ内訳だった。11:43の結果との個別照合では、受理済み192件と拒否済み135件を維持した。
+
+段階入力の診断構成では `Init.Prelude` の2,011宣言を完走した。`Init` と `Std` は `UInt8.size_dvd_usizeSize` の再帰深度上限、`Lean` は `UInt32.toUInt64._proof_1` の作業量上限で停止した。
+
+公式ランキングの評価には正例268件、反例235件と、別枠のコーナーケース12件が含まれる。Mathlib の全宣言の完走と Arena の命令数計測は未確認。
+[公式順位表・テスト一覧](https://arena.lean-lang.org/) · [公式 Mathlib テスト定義](https://github.com/leanprover/lean-kernel-arena/blob/ea09d69e/tests/mathlib.yaml)
+
+## 2026-12-31 13:30以降の自然数除算
+
+`--native-nat-division` は、入力内の `Nat.div` と `Nat.modCore` を通常どおり型検査してから、それぞれの除数0の分岐、ループの初期値、比較条件、終了分岐、再帰ステップを開いた項で照合する。比較条件と減算は既に認証済みの自然数演算を使う。ループの燃料は被除数の後続元から始まり、正の除数を引くごとに燃料が1つ減る。閉じた引数では、認証後に小整数演算またはGMPの商・余りを使う。
+
+`verify_conversion.py --gmp --division` で、小値の全組、2のべき乗の境界、巨大な商と余り、0除算を含む302等式を固定LeanとScopecheckが受理した。結果を変更した5件は両者が拒否した。型を保ったまま定義またはループを差し替えた3件は、Scopecheckで対象の高速経路が有効にならなかった。Scopecheckの内訳は拒否1件と保留2件。固定Leanは3件を拒否した。
+
+独立入力 `Nat.div 30000 7 = 4285` は標準ビルドに `--native-nat-division` を加えて受理した。GMP 構成の `--retry-binary-inputs` は、通常の数値読み取りで宣言が保留になった場合に、構築子の混じる数値を広く読み取る方式で再試行する。この構成では、`Init` と `Std` が `UInt8.size_dvd_usizeSize` を通過した。新しい停止位置は `Init` の579,038行目と `Std` の556,096行目で、どちらも `Int32.toInt_ofNat_of_lt._proof_1_1` の再帰深度上限。`Lean` は558,444行目の `Lean.PrefixTreeNode` の間接再帰フィールドで停止した。
+
+固定 Mathlib で `--native-nat-division` と `--retry-binary-inputs` を追加した全体実行では、4,977,169行目の `Real.sin_pos_of_pos_of_le_one._proof_1_3` が引き続き最初の保留宣言だった。除算の展開を処理した後に実数の加算・累乗の縮約が残った。先頭4,977,168行、41,412宣言について、除算を有効にした構成と公式Leanの両方で受理を再確認した。ログは外付けSSDの `profile/stage-*-division-retry.log` と `profile/replay-4977169-native-division-*.txt` に保存した。
+
+小規模パック493件の個別照合では、除算の有効化前に受理した正例201件と拒否した反例152件を維持した。正例57件と反例83件を保留し、誤判定は0件。未定義動作検出付きの除算ビルドも同じ判定だった。照合結果は `profile/corpus-native-division-final.json` に保存した。
+
+## 2026-12-31 14:27 の入れ子帰納型と変換
+
+入れ子コンテナのコンストラクタに型引数を代入した後、再帰フィールドの先頭を簡約してから正性を検査する。これにより `Lean.PrefixTreeNode` の依存型引数 `(fun _ => Lean.PrefixTreeNode …) key` を認識できる。単一の非添字付き帰納型は、入れ子の補助リカーサを持つ場合も、全リカーサの型と計算規則を照合した後にコンテナとして登録する。`Lean.Elab.InfoTree` はこの経路で通過した。
+
+`--retry-held-arithmetic` は、通常の検査が深さまたは work の上限に達した宣言を、別の宣言エポックで再検査する。認証済みの自然数演算は可能な範囲で評価し、未決の適用は保存してヘッドと引数を比較する。次の再試行では、検査済みの `Nat → α → α` 型の反復で、実装が `Nat.brecOn` を使い、回数が128以上と確認できたときに、その適用の展開を遅らせる。宇宙引数と型クラス引数も通常の型変換で照合する。再試行で判定できなかった宣言は保留する。
+
+固定Mathlibの全体入力では、4,977,169行目の実数の証明を越え、5,766,055行目の `summable_mul_of_summable_norm'` で型推論の深さ上限に達した。小規模パック493件では正例201件受理・57件保留、反例152件拒否・83件保留。前版とのファイル単位の差分と誤判定は0件だった。ログは外付けSSDの `profile/corpus-checked-iterations-filewise.json`、`profile/stage-mathlib-large-iteration.log`、`profile/replay-mathlib-5766055.txt` に保存した。Mathlib全体の完走とArenaの命令数は未計測。
+
+## 2026-12-31 14:34 の型推論とリテラル
+
+`--retry-iterative-typing` は、深さ上限に達した宣言のアプリケーションと束縛子の検査を明示スタックで再試行する。700段の自然数構築を公式LeanとScopecheckが受理した。最内の自然数を型そのものに差し替えた入力は、公式Leanが拒否し、Scopecheckは保留した。固定Mathlibは `summable_mul_of_summable_norm'` を通過し、6,296,142行目の `continuousMultilinearCurryFin1` で停止した。
+
+`String` リテラルのUTF-8と `ByteArray` リテラルの16進表記は、読み込み後にバイト列で保持する。投影はコンストラクタの署名を検査し、文字列からバイト列、バイト列から配列を作る。空文字列とNULを含むUTF-8の正例2件を公式LeanとScopecheckが受理した。長さまたはバイト値を変えた2件は公式Leanが拒否し、Scopecheckは保留した。リテラル規則の参照先は [固定バージョンのLeanカーネル](https://raw.githubusercontent.com/leanprover/lean4/v4.38.0-rc1/src/kernel/type_checker.cpp)。
+
+### 14:42 の固定入力の結果
+
+| 入力 | 受理済み宣言 | 最初の保留行 | 最初の保留宣言 |
+| --- | ---: | ---: | --- |
+| Init.Prelude | 2,011 | 完走 | |
+| Init | 20,655 | 2,348,369 | `_private.Init.Data.Char.Ordinal.0.Char.succ?_eq._proof_1_11` |
+| Std | 52,393 | 5,527,537 | `Std.Tactic.BVDecide.BVExpr.bitblast.goCache._mutual.eq_def` |
+| Lean | 56,461 | 5,720,956 | `Std.Tactic.BVDecide.BVExpr.bitblast.goCache._mutual.eq_def` |
+| Mathlib | 50,690 | 6,296,142 | `continuousMultilinearCurryFin1` |
+
+Mathlibの先頭6,296,141行は両カーネルが受理した。入力SHA-256は `36084fe80870b7174c043622240b79f24d12d841b1f344a914063d134df038f2`。この範囲には `Subalgebra.algebra'._proof_3` が含まれる。次の停止宣言の依存閉包も公式Leanで受理を確認した。依存閉包のSHA-256は `84faa5114820e5f598f17f9a0d77d70117154ef83174b62595548b42edc9f8ad`。
+
+小規模パック493件は、正例215件受理・43件保留、反例154件拒否・81件保留。前版から正例14件と反例2件が改善し、既存判定の後退と誤判定は0件。`verify_kernel_probes.py` は独立した正例9件の受理と、公式Leanが拒否した変異9件の保留を確認した。ログは外付けSSDの `profile/corpus-literal-typing-filewise.json`、`profile/literal-typing-probes.json`、`profile/stage-*-literal-projection.log` に保存した。
+
+上の段階入力は、GMPビルドをLinuxで次のオプションに固定して検査した。
+
+```sh
+scopecheck --stats --wide-caches --wide-cache-bits=20 --cache-failed-equalities \
+  --work-budget=8000000 --gmp-nat --native-nat-division --retry-binary-inputs \
+  --retry-held-arithmetic --retry-iterative-typing --checked-conversion-inference \
+  --project-before-beta --cache-eta-context-failures --early-proof-comparison \
+  --bounded-spine-search --share-comparison-binders --bidirectional-binders --proof-aware-k \
+  /mnt/d96data/scopecheck-arena-20261231/mathlib-59eeb892.ndjson
+```
+
+### 14:54 の証明型再試行
+
+`--proof-retry-work=16000000` を追加した比較では、通常の検査を8Mのまま行い、上限または未対応の型変換で保留した宣言を逐次β、反復型推論、証明フィールドと証明型の照合で再検査した。`continuousMultilinearCurryFin1` を含む固定の依存閉包15,721宣言を両カーネルが受理した。Mathlibの全体入力では8,441,207行目の `hasDerivAt_integral_of_dominated_loc_of_lip` で保留した。先頭8,441,206行と62,171宣言は両カーネルが受理した。接頭辞のSHA-256は `a06c2dc0b653216a07236946a1b3516b2b1df7c30d930fcdd081706008b1f5df`。
+
+同オプションの小規模パック493件は正例217件受理・41件保留、反例154件拒否・81件保留。8M構成から正例2件が改善し、ファイル単位の後退、誤判定、時間切れは0件だった。独立プローブ18件も入力ハッシュを照合して再検査した。ログは外付けSSDの `profile/corpus-proof-retry-filewise.json`、`profile/probe-proof-retry-diff.json`、`profile/stage-mathlib-proof-retry.log` に保存した。
+
+次に止まる積分の宣言は、依存閉包3,535,348行を公式Leanが受理した。依存閉包のSHA-256は `a2d55bded64cc8c90438b2393afb6c917e7b6bdc57259497d21ec5a097682771`。Scopecheckでは通常の展開とPropを返すフィールド投影を遅らせる方式を比較した。診断用32Mでも保留し、束縛子への代入と式の開き直しが work の過半を占めた。`profile/replay-dominated-integral-32m-*.txt` に記録した。診断用32Mは全体検査の設定に含めていない。
+
+### 2026-12-31 のキャッシュ比較と処理別計測
+
+積分の依存閉包を同じバイナリ、1,048,576スロット、診断用16Mで再プレイした。表のCPU秒は逐次βでの対象宣言、RSSは依存閉包全体を含むプロセス最大値。全構成で判定は保留だった。一括βの内訳とプロセス全体の時間は `profile/replay-integral-cache-*-ways.txt` に保存した。
+
+| 項キャッシュ | 照合衝突 | open work | δ展開 | 対象のCPU秒 | RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 直接マップ | 5,122,641 | 7,936,730 | 45,850 | 1.428 | 417,000 |
+| 2ウェイ | 5,108,531 | 7,960,823 | 48,373 | 1.703 | 417,024 |
+| 4ウェイ | 5,088,861 | 7,939,768 | 48,899 | 1.892 | 416,964 |
+| 8ウェイ | 5,139,109 | 7,999,918 | 44,825 | 2.085 | 417,108 |
+
+4ウェイでは衝突が33,780回減ったが、逐次βのCPU時間は0.464秒増えた。キャッシュの命中には宣言エポックと項の演算・引数IDの完全一致を要求する。2・4ウェイの指定は診断対象の再プレイに適用する。
+
+代入キャッシュも同じ容量で比較した。他の検査を終了してから直接マップ、4ウェイ、4ウェイ、直接マップの順で再測定した。逐次βの衝突は4,792,792回から4,744,394回に減った。直接マップのCPU時間は1.451秒と1.453秒、4ウェイは1.521秒と1.500秒だった。すべて保留で、代入の4ウェイ設定は診断専用。ログは `profile/repeat-integral-open-*-ways.txt` に保存した。
+
+`--phase-times` 付きで同じMathlib接頭辞8,441,206行を受理した実行を計測した。CPU時間は読み取り・パース・項構築1.179秒、型変換59.217秒、その他のカーネル処理15.793秒で、合計76.189秒だった。型変換時間には、外側の変換呼び出しから実行した簡約や型推論が含まれる。比較用の `--load-only` は読み込みに1.106 CPU秒を使用し、終了コード2を返した。全体検査の最大RSSは397,008 KiB。ログは `profile/phase-times-mathlib-8441206-*.txt` に保存した。これらはLinux上のCPU時間で、Arenaの命令数は未計測。
+
+固定パック493件と独立プローブ18件で照合したGMPビルドは `profile/scopecheck-20261231`。バイナリのSHA-256は `24ed7e83bd49a9fbecfe77fca183b55ee09728c310c16b6aa495ef8a97d781f9`。再検査は `profile/corpus-scopecheck-20261231.json` と `profile/probe-scopecheck-20261231.json` に記録した。処理別計測は `profile/scopecheck-cache-phases` で実行した。
+
+### 15:36 の型変換の診断
+
+`--diagnose-eq-trace` は、再プレイで最初の `Eq` 同士の比較と最も work を使った比較を記録する。型引数・左辺・右辺に対する比較の work、δ展開、代入、証明型の照合を集計し、到達可能な式DAG、局所変数の型、宇宙式を保存する。出力の `unresolved` と `interrupted` は等価性を確定していない。
+
+積分の停止宣言では、一括βの比較が `Eq` の左辺だけで15,585,670 workを使った。型引数の `ContinuousLinearMap` は同じ項IDで、右辺の比較には到達しなかった。`Eq` の宇宙引数は両側で `succ (max u₂ u₃)` と `max (succ u₂) (succ u₃)` だった。構文比較で定数ヘッドが一致しない場合にも既存の宇宙レベル等価性を調べ、その後に依存引数を先頭から比較する。宇宙レベルが未決なら従来の変換へ戻る。
+
+固定の積分の依存閉包で、一括β・逐次βともに宣言を受理した。再プレイのCPU時間は一括βで約1.00秒から0.025秒、逐次βで約1.56秒から0.022秒に減った。定義の展開順をランク付けした追加試行も受理したものの、δ展開が増えた。比較ログは `profile/replay-integral-eq-*.txt`。時間は局所診断値で、Arenaの計測値ではない。
+
+従来の8変数までの宇宙レベル比較に加え、変数が多い場合は `max` の結合・交換・冪等性とゼロの除去に基づく照合を行う。`imax` の左右と `succ` は保持し、正規化の形が一致した場合に限って等価と判定する。この経路で小規模パックの100変数を含む `level-max-imax.ndjson` を受理した。
+
+宇宙引数の等価性を先に確認する版では、固定Mathlibの積分の宣言を越え、17,353,126行目までの前120,021宣言を検査した。停止したのは衛生的な別名 `Option.recOn._@.Mathlib.Util.CompileInductive.3128836237._hygCtx._hyg.5` だった。その `all` には元の `Option.recOn` が記録されていた。通常定義・定理・不透明定数の `all` は名前インデックスとして検証し、型検査の環境に名前を追加する根拠には使わない。帰納型の相互ブロックは引き続き照合する。[LeanのNDJSON形式](https://lean-lang.org/doc/reference/latest/External-Kernels/)
+
+17,353,126行までの接頭辞を固定Leanが受理した。SHA-256は `6ace6a873c6c22f3d9ac3615b83a98d4c37e507936cecb916b8d6eb909ac3794`。独立プローブでは元グループを保持した定義を両カーネルが受理し、同じメタデータで本体を不正にした入力をScopecheckは保留した。未定義の名前インデックスは両カーネルが拒否した。
+
+### 15:56 の帰納型と自然数の試験
+
+`all` の修正後、固定Mathlibは19,404,493行と133,077宣言を受理し、19,404,494行目の `IsContMDiffRiemannianBundle` で型変換を保留した。公式Leanは停止宣言を含む依存閉包を受理した。Scopecheckの再プレイでは、証明の型を再帰的に照合した場合に受理した。帰納型でこの再試行を行う前に一時項と仮登録を巻き戻し、コンストラクタやリカーサの検査を最初から実行する。
+
+公式Leanも先頭19,404,493行の同じ接頭辞を受理した。SHA-256は `dbc5386adb8ffc064cad96225e1c29f534a99986ec255da05e9f0ee34671720c`。リーマン束の独立した依存閉包は1,797,904行・18,588宣言で、再試行を加えたScopecheckの通常実行と公式Leanがともに受理した。この入力のSHA-256は `a3622d068d40be33c41300b3e84faf125c10be6c542637fccb29955e86757b4d`。
+
+開いた自然数の加算を通常の縮約で処理できない場合、認証済みの `Nat.add` と `Nat.succ` が作る後続元の数をまとめる。後続元の数が一致した場合に、残った基底項を通常の型変換で照合する。`nat-lit-offset.ndjson` が受理に変わり、この変更だけを含めた小規模パックは正例219件受理・39件保留、反例154件拒否・81件保留だった。誤判定と既存判定の後退は0件。
+
+通常の展開と定義の展開順をランク付けした方式を、固定ハッシュの近傍正例4件と変異反例4件で照合した。両方が同じ正例4件を受理し、同じ反例3件を保留し、未定義の名前インデックスを含む反例1件を拒否した。ログは `profile/semantic-universe-delta-order-ab.json`。
+
+### 16:06 の帰納型の引数列と自然数の試験
+
+帰納型で証明型の再試行を行う版は、固定Mathlibの先頭19,722,547行と134,845宣言を検査した。固定Leanも同じ接頭辞を受理した。SHA-256は `280359e8e6563bd0a3ead94c15f51c6b366145350b42daaece442ba06c173ed5`。
+
+19,722,548行目の `CategoryTheory.Presieve.ofArrows` では、帰納型の型が `Presieve X` を通して2個の添字を導入する。既存の型検査が通った型を、引数または最終のSortが構文から得られない場合に限って弱頭正規化する。得られた引数と結果Sortからリカーサの型を再構成し、コンストラクタの型と正性の照合も行う。独立の依存閉包11,695行・311宣言を両カーネルが受理した。SHA-256は `23d42687eb2dd4924e01a94b9e3b9143b6182c29bb4e24cabad92d23322cc8d2`。別の型別名を使った正例も両カーネルが受理し、コンストラクタが異なる型パラメータを返す変異を固定Leanは拒否し、Scopecheckは保留した。
+
+`Nat.shiftRight` は入力内の初期値と1段の再帰式を、認証済みの自然数除算で照合した後に閉じた引数を計算する。固定Leanも巨大シフトの独立正例を受理し、結果を変えた反例を両カーネルが拒否した。GMPの累乗に限り保存する結果の上限を16 Miビットとし、小規模パックの `nat-pow-size.ndjson` と `nat-shift-huge.ndjson` が個別検査で受理に変わった。
+
+ログは外付けSSDの `profile/stage-mathlib-inductive-proof-retry.log`、`profile/reference-prefix-19722547.log`、`profile/stage-presieve-of-arrows.log`、`profile/inductive-telescope-probes.json` に保存した。
+
+### 16:15 の固定Mathlibと入れ子リカーサの再プレイ
+
+帰納型の引数列を弱頭正規化する版では、固定Mathlibの先頭20,844,579行、146,801宣言を受理した。固定Leanも同じ接頭辞を受理した。SHA-256は `203878a4fff45a7d69b2166a10a31101ef74a3d20161adb07b06235c78527034`。次の行は `_private.Lean.Meta.DiscrTree.Basic.0.Lean.Meta.DiscrTree.Trie.weight_lt_of_mem_unfold`。
+
+変換の再プレイでは、主引数が局所変数になっている入れ子リカーサの簡約が残った。コンストラクタから再構成した補助リカーサについて、元の構造体がηを持ち、規則のコンストラクタとフィールド数が一致する場合に限って元の構造体の射影を使う。変換時にも主引数の型をリカーサの型と照合する。停止宣言の依存閉包89,170行・1,397宣言は固定Leanと改修版Scopecheckが受理した。SHA-256は `13a06891ca99dc1304af09ba3cc9c808a6a09913d5d6db3e798ad98955676b77`。[固定Leanカーネルの帰納型検査](https://github.com/leanprover/lean4/blob/v4.38.0-rc1/src/kernel/inductive.cpp)
+
+独立した `PairRose` のη正例は、改修前には射影の型不一致として拒否されていた。改修後は固定LeanとScopecheckが受理した。結果の自然数を変更した反例は固定Leanが拒否し、Scopecheckは保留した。正性を壊した変異とリカーサの計算規則を壊した変異も保留した。改修後の独立プローブ38件のうち、正例19件を受理し、反例19件は拒否2件・保留17件だった。ログは `profile/nested-recursor-eta-probes.json`。
+
+認証済みの開いた乗算・減算では、入力内の定義から確認した再帰式と照合する。乗算の加算順、減算の後続元、同じ基底項のすべてが合う場合に一段の縮約を認める。小規模パックの `nat-lit-open-op.ndjson` を受理した。独立プローブ36件では固定Leanが受理した18件をScopecheckも受理し、固定Leanが拒否した18件をScopecheckは2件拒否・16件保留と判定した。
+
+ログは外付けSSDの `profile/stage-mathlib-inductive-telescope.log`、`profile/reference-prefix-20844579.log`、`profile/replay-discrtree-weight-*.txt`、`profile/stage-discrtree-weight-nested-eta.log`、`profile/open-nat-literals-probes.json` に保存した。
+
+16:24 に集計した入れ子リカーサηの変更前の小規模パック493件では、正例224件受理・34件保留、反例154件拒否・81件保留。誤判定、既存の正判定からの後退、再試行後の時間切れは0件だった。自然数の新しい受理は3件。集計上の残り2件は、同じオプションで旧ビルドも受理することを再確認した。ログは `profile/corpus-open-nat-literals-filewise-final.json` と `profile/ab-*.log`。
+
+Arenaのハーネスは `perf stat` の `instructions` とGNU timeの最大RSSを収集する。作業ホストは `perf_event_paranoid=4` で、利用者権限の `instructions:u` も使用できなかった。診断ログのCPU時間はローカルの値で、現段階でArenaの命令数は取得できていない。[固定版のArena計測コード](https://github.com/leanprover/lean-kernel-arena/blob/ea09d69e/lka.py#L418)
+
+入れ子リカーサηの変更後も、小規模パック493件は同じファイル単位の判定だった。ログは `profile/corpus-nested-eta-filewise.json`。
+
+`--partial-recursor-eta` では、部分適用された構造体またはK型のリカーサについて、残りの束縛を検査済みの型から取り出す。主引数まで適用して簡約できたときにη展開を比較する。固定Leanが受理する `rec-k-partial-eta.ndjson`、`137_etaRecStruct.ndjson`、`138_etaRuleK.ndjson` を受理した。`136_etaCtor.ndjson` は保留だった。入れ子リカーサの計算規則と正性を変えた独立した変異も保留した。このオプションは局所試作用。
+
+### 16:34 の宇宙レベル比較
+
+入れ子リカーサを修正した版と固定Leanは、先頭24,457,603行と161,807宣言を受理した。接頭辞のSHA-256は `830e3b84fded4143da121804312f29bcec6a09d51a481129a1d7ca4487f4e2f6`。次の `RootPairing.Equiv.comp_assoc` では、8変数までの宇宙レベル比較で判定を保留した。
+
+宇宙変数が多い場合は、`imax` の右辺を0と正の値に分けるのに必要な変数だけを場合分けする。各場合では、式を定数と「宇宙変数＋後続元の数」の最大値に変換する。固定した正の変数の最小値は1、固定していない変数の最小値は0として、他の項に常に覆われる定数を除く。分類に必要な変数が8個を超え、既存の式形の照合でも確定しない場合は保留する。
+
+停止宣言の依存閉包132,120行・1,543宣言を、改修版Scopecheckと固定Leanが受理した。SHA-256は `6f41a747f4de34a045ac8dd3774fce0267e9cd12a76753443409974f88ac17b0`。固定Leanを使った生成入力96組では、比較する宇宙式の最大値に6個の独立変数を追加した場合も結果が一致した。Scopecheckは固定Leanが受理した72件を受理し、拒否した24件を保留した。広い宇宙式で `imax` の左右を入れ替えた独立の反例は両カーネルが拒否した。
+
+コンストラクタの部分適用を同時にη展開した試作は、2,325,731行目の `Localization.ind` で深さ上限に達した。これを外したビルドは、同宣言までの20,894宣言を通常構成と `--partial-recursor-eta` 構成の両方で受理した。全体入力の再検査には通常構成を使った。
+
+宇宙比較版の通常構成でも小規模パック493件は正例224件受理・34件保留、反例154件拒否・81件保留で、ファイル単位の判定は維持された。独立プローブ40件では、固定Leanが受理した20件をすべて受理し、固定Leanが拒否した20件は拒否4件・保留16件だった。ログは `profile/corpus-wide-levels-filewise.json` と `profile/wide-levels-probes.json`。
+
+ログは外付けSSDの `profile/stage-mathlib-nested-recursor-eta.log`、`profile/reference-prefix-24457603.log`、`profile/replay-rootpairing-wide-guard-cases.txt`、`profile/wide-guard-cases-probes.json`、`profile/wide-universe-differential/results.json` に保存した。
+
+`--eta-function-results` は、比較対象の関数の型が等しく、最終的な結果の型がηを持つ構造体である場合に、同じ型付き局所変数を両側に適用して結果を比較する。結果の構造体の全フィールドは通常の型変換で照合する。この試作では `128_unitLikePi.ndjson`、`131_unitLikeNested.ndjson`、`136_etaCtor.ndjson` を固定LeanとScopecheckが受理した。近傍の反例7件を固定Leanが拒否し、Scopecheckが保留した。ログは `profile/function-results-*.log`。
+
+宇宙比較版の段階検査では、`Init.Prelude` の68,416行・2,011宣言を完走した。`Init` は32,878宣言を受理し、3,552,799行目の `_private.Init.Data.Nat.Bitwise.Lemmas.0.Nat.trailingZeros_lowWord_eq_mod` で保留した。固定Leanが受理する同宣言の依存閉包は132,540行で、SHA-256は `809561483d6a5d287396f42b92f5af585378cff9abfaa62daa5a6f64953b7cc1`。再プレイでは、ビット積の本体を展開する前に、定義の包みを片側ずつ展開して共通ヘッドを照合すると受理できた。ログは `profile/replay-trailingzeros-*.txt`。
+
+`--retry-extended-lazy-delta` を加えると、通常検査が深さ、work、型変換で保留した宣言をこの展開方式で再検査する。独立した `trailingZeros_lowWord_eq_mod` の依存閉包1,849宣言を通常の入力経路から受理した。ログは `profile/stage-trailingzeros-plain.log` と `profile/stage-trailingzeros-retry.log`。
+
+関数結果ηと遅延展開の再試行を有効にした比較では、`proj-app-lazy-delta.ndjson` を受理した。`unit-like-eta-nested.ndjson` と反例 `proj-applied-struct-bad.ndjson` は作業量上限で保留した。ログは `profile/run-targeted-exp-*.log`。
+
+### 16:54 の固定Mathlibの到達位置
+
+宇宙比較版の通常構成と固定Leanは、固定Mathlibの先頭47,183,830行と320,004宣言を受理した。接頭辞のSHA-256は `56c9aabfe0c459c400920b16ffd9d9b78ceee9fb3916cb2cba9704133f069ab2`。停止宣言は47,183,831行目の `Std.Tactic.BVDecide.EPR.BitVec.toBvPredBool₆₁_eq_of_toSortAux_eq`。ログは `profile/stage-mathlib-wide-levels.log` と `profile/reference-prefix-47183830.log`。この実行はローカル検証で、Arenaの命令数測定には使用していない。
+
+固定Leanは停止宣言の依存閉包21,230行を受理した。SHA-256は `6a44307cea1236d998d29cd3588c1f4cc9279ef712abd35a53b5f05915a2fd5d`。再プレイでは束縛の開き処理が深さ512に達した。適用と関数型の推論を明示スタックにした構成や、弱頭正規化の遅延処理だけでも同じ位置に達した。ログは `profile/replay-epr-bitvec-61-*.txt`。
+
+束縛の開き処理では、深い呼び出しを明示スタックに切り替える。置換先が一定である一回の処理内で、項IDと束縛の深さが同じ部分を再利用する。700段の束縛の外側を参照する正例を両カーネルが受理し、最内の別型の変数へ参照を変えた反例は固定Leanが拒否しScopecheckが保留した。
+
+BitVecの再プレイでは、さらに弱頭正規化の適用列を明示スタックで処理すると、一括β・逐次βの両方で受理した。深さ上限は512のまま、再プレイで観測した最大深さは両方式とも381だった。通常検査でも、深さ上限後の型推論の再試行で両方の明示スタックを使い、停止宣言を含む依存閉包338宣言を受理した。ログは `profile/stage-epr-bitvec-61-open-spines.log`。
+
+同じビルドは、固定Leanが生成する最大64引数のBool・Prop両定理の依存閉包28,147行・407宣言も受理した。固定Leanも受理した。SHA-256は `cacb3577bb9110ad568b9b41804989b01e30ec2dd721eebed4c84ef022f5252a`。全体再検査のビルドは `profile/scopecheck-iterative-open-spines`、バイナリのSHA-256は `efd0febc522da7f75845bec3efd87360957eabdf6c2cdfa94654093c3e3052a0`。
+
+明示スタック版の小規模パック493件では、正例225件受理・33件保留、反例154件拒否・81件保留。`shift-cascade.ndjson` が受理に変わった。誤判定、時間切れ、既存の正判定からの後退は0件。独立プローブ40件は、正例20件受理、反例4件拒否・16件保留を維持した。ログは `profile/corpus-open-spines-filewise.json` と `profile/open-spines-probes.json`。
+
+### 17:13 の固定Mathlibの到達位置
+
+明示スタック版はBitVecの停止宣言を越え、固定Mathlibの先頭49,119,947行と337,160宣言を受理した。49,119,948行目の `_private.Init.Data.Nat.Bitwise.Lemmas.0.Nat.trailingZeros_lowWord_eq_mod` で作業量上限に達した。固定Initから切り出した同宣言の依存閉包には `--retry-extended-lazy-delta` で受理を確認済み。次の全体入力の検査は、この遅延展開の再試行を加えた構成で実行する。ログは `profile/stage-mathlib-open-spines.log` と `profile/stage-mathlib-open-spines-delta.log`。
+
+17:22に、同じ遅延展開の再試行を加えた構成で小規模493件を検査した。正例229件受理・29件保留、反例154件拒否・81件保留。誤判定、時間切れ、既存の正判定からの後退は0件だった。追加受理は `let-fold.ndjson`、`loop-unfolded-once.ndjson`、`proj-app-lazy-delta.ndjson`、`092_andMajorNoWhnf.ndjson` の4件。ログは `profile/corpus-open-spines-delta-filewise.json`。
+
+### 17:39 の全体入力の検査
+
+遅延展開版Scopecheckは `trailingZeros_lowWord_eq_mod` を越え、49,724,329行・339,644宣言を受理した。49,724,330行目の `CategoryTheory.Functor.currying₃_unitIso_hom_app_app_app_app` で作業量上限に達した。切り出した依存閉包75,394行を固定Leanが受理した。SHA-256は `787af2d611732ec2dc104624668f47d2116222a9091524b8d397672139f3f21b`。
+
+固定Lean `4.38.0-rc1` の `leanchecker --from-export` は、固定Mathlibファイル全118,667,316行を受理して終了値0を返した。同一入力の独立照合のログは `profile/reference-mathlib-whole.log`。
+
+### 17:42 の圏論の停止宣言
+
+再プレイの作業量を宇宙式の代入と比較に分けた。一括βでは上限16M workのうち、宇宙比較が14,565,333 work、宇宙の代入と検証が32,255 workだった。`--guard-level-cases` で4〜8変数の比較にも `imax` の右辺だけを場合分けする算法を使い、証明型の照合と組み合わせると宇宙比較は567,745 workに減った。一括β・逐次βの両方で受理した。通常検査の同オプション構成でも依存閉包75,394行・643宣言を受理した。ログは `profile/replay-currying-three-levels-*.txt` と `profile/stage-currying-three-guarded.log`。
+
+宇宙式の差分入力192件で、固定Leanが受理した144件を全件受理し、固定Leanが拒否した48件を保留した。独立プローブ40件も、正例20件受理、反例4件拒否・16件保留を維持した。全体再検査のバイナリは `profile/scopecheck-guarded-levels`、SHA-256は `0f992db1fbf5a7e123ff93419930b95d71458e0cc3cd35921a3d630b85338e99`。
+
+同構成で小規模493件を再検査した。正例229件受理・29件保留、反例154件拒否・81件保留で、すべてのファイルの判定を維持した。ログは `profile/corpus-guarded-levels-filewise.json` と `profile/guarded-levels-probes.json`。
+
+### 17:57 のコンストラクタの型パラメータ
+
+宇宙比較版は圏論の停止宣言を越え、固定Mathlibの先頭52,115,610行・349,617宣言を受理した。52,115,611行目の `CategoryTheory.Cat.FreeReflRel` では、コンストラクタの型パラメータを構文の照合だけで判定できなかった。構文が一致しないときは、入力のパラメータ型が整形式であることを確認し、帰納型側の同じ位置の型と定義上等しいかを通常の型変換で調べる。
+
+修正を加えたScopecheckと固定Leanは、停止宣言を含む依存閉包14,789行・344宣言を受理した。SHA-256は `f5900e881789fd21e0bad4723861a07405466fa306d39f78381a21790446e751`。コンストラクタの型を変更した `ctor-type-lambda.ndjson` はScopecheckが保留した。ログは `profile/stage-mathlib-guarded-levels.log` と `profile/free-refl-rel-*.log`。
+
+### 18:02 の再帰の出現と正性の検査
+
+展開前のコンストラクタ型を走査し、同じブロックの帰納型へのすべての参照で、宇宙引数と束縛された型パラメータの位置を確認する。これにより、定義を展開すると消える参照も検査対象になる。再帰フラグは展開前のフィールドから決め、帰納法の仮定とリカーサの簡約規則には正性を検査した展開後の型を使う。[固定Leanカーネルの帰納型検査](https://github.com/leanprover/lean4/blob/v4.38.0-rc1/src/kernel/inductive.cpp)
+
+独立したエイリアスの正例を両カーネルが受理し、展開で消える参照の型パラメータを変えた反例を固定Leanが拒否、Scopecheckが保留した。独立プローブ42件は正例21件受理、反例4件拒否・17件保留。小規模パックの `055_reduceCtorParam.mk.ndjson`、`118_reduceCtorParamRefl.mk.ndjson`、`119_reduceCtorParamRefl2.mk.ndjson` も受理した。ログは `profile/uniform-inductive-v2-probes.json`。
+
+修正版の `profile/scopecheck-uniform-inductive-v2` で固定Mathlib全体の検査を再開した。バイナリのSHA-256は `72638c741d9d2609406c4d02ab8abd6bead56e5d17cb7235d2234ad1618d1570`。全体検査のログは `profile/stage-mathlib-uniform-inductive-v2.log`。
+
+修正版の小規模493件は、正例232件受理・26件保留、反例154件拒否・81件保留だった。誤判定、時間切れ、既存の正判定からの後退は0件。追加の正例3件は `055_reduceCtorParam.mk.ndjson`、`118_reduceCtorParamRefl.mk.ndjson`、`119_reduceCtorParamRefl2.mk.ndjson`。ログは `profile/corpus-uniform-inductive-v2-filewise.json`。
+
+## 18:10 性能報告
+
+表の倍率は旧CPU時間を新CPU時間で割った値。短縮率は旧CPU時間からの減少率。同じ入力を両構成が最後まで受理した比較を先に示す。測定はLinuxの同一コアで、CPU時間は中央値。18:10の生成入力の再計測は同じバイナリで対象機能の有効・無効を5回ずつ交互に実行した。壁時計には同時に進む全体検査とのコアの待ち時間も含まれる。RSSは各実行の最大RSSの中央値。
+
+| 削った処理 | 入力 | 旧 → 新のCPU時間 | 倍率・短縮率 | 旧 → 新の壁時計 | 旧 → 新のRSS |
+|---|---|---:|---:|---:|---:|
+| 頻出項レコードの汎用JSON解析 | 直線状の適用列、3,502,204バイト | 20.292 → 11.464 ms | 1.77倍、43.5%短縮 | 80.376 → 48.334 ms | 20,660 → 20,660 KiB |
+| 同じ束縛を開く代入の再計算 | 共有された部分式、136,315バイト | 16.564 → 2.152 ms | 7.70倍、87.0%短縮 | 67.462 → 8.301 ms | 23,988 → 23,988 KiB |
+| 連続したβ簡約ごとの個別代入 | 固定Mathlib先頭461,789行、5回 | 405.4 → 367.8 ms | 1.10倍、9.3%短縮 | 記録なし | 記録なし |
+| 同じ一時式の再生成 | 固定Mathlib先頭461,789行、5回 | 426.7 → 367.8 ms | 1.16倍、13.8%短縮 | 記録なし | 記録なし |
+| キャッシュ競合と型変換の失敗結果の再計算 | 固定Mathlib先頭609,597行、3回 | 2.094 → 0.936 s | 2.24倍、55.3%短縮 | 記録なし | 記録なし |
+| `imax` の分岐に関係しない宇宙変数の場合分け | 固定Mathlib先頭2,325,731行、3回 | 9.18 → 9.22 s | 0.996倍、0.44%増 | 27.56 → 27.69 s | 162,944 → 162,992 KiB |
+
+上から2行の比較では、それぞれ `--generic-json` と `--no-open-cache` だけを変更した。3行目は逐次βから一括β、4行目は一時式の共有の無効から有効への比較。5行目は必要時にキャッシュを広げる設定から、開始時の拡張キャッシュと同一宣言内の型変換失敗の再利用を併用した設定への比較で、二つの寄与は個別に計測していない。6行目は現行バイナリで `--guard-level-cases` だけを切り替えた。この接頭辞では改善を確認できなかった。ログは `profile/bench-guard-prefix-2325731.tsv`。
+
+| 入力 | SHA-256 |
+|---|---|
+| 直線状の適用列 | `c6368b939f020fd9f0dda202867e0ad64456bb7a66ffe6f1f20f62a3ad19a073` |
+| 共有された部分式 | `76450325e155c6c96f151f9a1fd945f7b463e476b50445a69da51123334b57fa` |
+| Mathlib先頭461,789行 | `863143e506fe8b1c1ddca997fb28daac008b808dff2ac90a867cd3628ec5c2c8` |
+| Mathlib先頭609,597行 | `65f5bc004dfb6b85c39d122e49cfc242a17a931309a5926b1f1188082a53999c` |
+| Mathlib先頭2,325,731行 | `3de79491c7a0ca1e151a990bd90d8a63898a13b74c937f0b469cd5d678919a57` |
+
+生成入力の履歴値は08:42の表に記録した。18:10のサンプルは `profile/bench-current-synthetic.json` に保存した。Mathlib先頭8,441,206行の局所プロファイルでは、受理までのCPU時間76.189秒の内訳は、読込・パース・項構築1.179秒、型変換59.217秒、その他のカーネル処理15.793秒だった。最大RSSは397,008 KiB、入力のSHA-256は `a06c2dc0b653216a07236946a1b3516b2b1df7c30d930fcdd081706008b1f5df`。これは処理別の測定で、変更前後の比較ではない。
+
+| 局所再プレイで削った処理 | 同一入力 | 旧の結果 → 新の結果 | 旧 → 新の対象CPU時間 | 観測したwork |
+|---|---|---|---:|---:|
+| 宇宙引数を照合してから `Eq` の引数を先に比べ、左辺の定義展開と代入を抑える | 積分の依存閉包3,535,348行 | 上限で保留 → 受理 | 一括β 1.0029 → 0.024590 s、逐次β 1.55924 → 0.022031 s | 一括βの左辺 15,585,670 → 36,129、逐次βの左辺 15,633,053 → 12,945 |
+| `imax` の分岐に必要な変数だけを場合分けし、証明型も照合する | 3引数のカリー化の依存閉包75,394行 | 上限で保留 → 受理 | 一括β 0.268234 → 0.125905 s、逐次β 0.255865 → 0.072705 s | 宇宙比較は一括β 14,565,333 → 567,745、逐次β 14,923,230 → 558,763 |
+
+積分の入力のSHA-256は `a2d55bded64cc8c90438b2393afb6c917e7b6bdc57259497d21ec5a097682771`、カリー化は `787af2d611732ec2dc104624668f47d2116222a9091524b8d397672139f3f21b`。再プレイのCPU時間には、依存閉包の読込みと検査が含まれない。旧構成は対象宣言を保留しているため、両構成の受理完了時間の倍率は算出できない。この二つの局所比較では壁時計と変更前後のRSSを記録していない。詳細は `profile/replay-integral-eq-*.txt` と `profile/replay-currying-three-levels-*.txt`。
+
+項キャッシュを直接マップから4ウェイにすると、積分の逐次βで衝突が減った一方、CPUは1.428秒から1.892秒、最大RSSは417,000 KiBから417,008 KiBになった。両構成とも保留し、この設定は採用しなかった。
+
+自然数演算のGMP評価は単項で繰り返していた縮約を、確認済みの定義の商・余り、シフト、後続元の計算に置き換えた。明示スタックは束縛の代入と適用列の処理を深い呼び出しから切り離した。遅延展開は共通の演算ヘッドが現れる前の展開を減らした。これらと、帰納型の型・正性の対応拡張は、旧版が保留した入力を受理するところまで検証した。両版が受理する入力での個別の短縮率、壁時計、RSSは未測定。
+
+Scopecheckの固定Mathlib完走とArenaの順位評価は未達。固定Leanは同じ118,667,316行の入力全体を受理済み。Linuxでは利用者権限の命令数計測を利用できなかったため、命令数による倍率は算出していない。[固定版のArena計測コード](https://github.com/leanprover/lean-kernel-arena/blob/ea09d69e/lka.py#L418)
+
+## 18:17 外部ベースライン
+
+固定Mathlib先頭2,325,731行を、同じLinuxホストのCPU 2で低優先度に固定し、NDJSON読み込みから受理まで3回ずつ交互に測った。入力SHA-256は `3de79491c7a0ca1e151a990bd90d8a63898a13b74c937f0b469cd5d678919a57`。CPU時間はユーザー時間とシステム時間の合計。下表は受理した3回の中央値。計測中も別プロセスのScopecheck全体検査を継続した。
+
+| チェッカー | CPU秒 | 壁時計秒 | 最大RSS（KiB） | 結果 |
+|---|---:|---:|---:|---|
+| 固定Lean `4.38.0-rc1` の `leanchecker --from-export` | 7.43 | 14.91 | 297,168 | 3回とも受理 |
+| Scopecheck `scopecheck-uniform-inductive-v2` | 8.24 | 16.54 | 163,056 | 3回とも受理 |
+
+Scopecheckはこの接頭辞で固定Leanの1.109倍のCPU時間を使い、最大RSSは54.9%。全サンプルは `profile/bench-lean-prefix-2325731.tsv` に保存した。現行版の、同一ファイルを両者が受理した旧版比較では、共通フラグを付けた旧バイナリ `scopecheck-20261231` から現行版へのCPU時間は12.47秒から8.35秒に減少した。1.49倍、33.0%短縮。壁時計は24.97秒から16.74秒、最大RSSは251,836 KiBから163,024 KiB。各3回の中央値で、二つの新しい再試行オプションは両者で無効にした。この行は複数変更をまとめた差分で、各処理の内訳は上の個別測定に示した。ログは `profile/bench-snapshots-prefix-2325731.tsv`。
+
+52,115,610行・349,617宣言まで受理した `scopecheck-guarded-levels` は、次の宣言で保留するまでユーザーCPU 589.54秒、壁時計773.59秒、最大RSS 1,304,192 KiBを使った。固定Mathlib全体は118,667,316行。ログは `profile/stage-mathlib-guarded-levels.log`。
+
+### 18:27 の上位実装とのローカル比較
+
+公開ビルド手順で `lean-meat` の固定コミット `d06de69aa3ba8db4e4be0b826d1610c677e81aea` をビルドした。既設のrustc 1.100.1を使用し、公開プロファイルが857関数中508関数に適合した。比較用バイナリのSHA-256は `2a5cd32ed22b454a11c6af498ca45624dafe9fa3d8d47cded578a1b115c3774f`。3実装とも、入力を読み取り専用にしたネットワークなしの隔離環境で、CPU 2固定・アイドル優先度・物理メモリ上限4 GiB・スワップなしで測定した。GNU timeは隔離内からチェッカー本体を計測した。[公開ビルドと実行の宣言](https://github.com/leanprover/lean-kernel-arena/blob/cb9adefe/checkers/lean-meat.yaml)
+
+| チェッカー | CPU秒 | 壁時計秒 | 最大RSS（KiB） | 結果 |
+|---|---:|---:|---:|---|
+| lean-meat | 1.68 | 3.37 | 1,303,664 | 3回とも受理 |
+| 固定Lean | 7.72 | 15.45 | 283,392 | 3回とも受理 |
+| Scopecheck | 8.35 | 24.96 | 163,036 | 3回とも受理 |
+
+入力は上記と同じ先頭2,325,731行。ScopecheckのCPU時間はlean-meatの4.97倍、固定Leanの1.08倍。CPU値は3回の中央値で、壁時計には共有コアで待った時間も含まれる。ログは `profile/bench-external-isolated-prefix-2325731.tsv`。このローカル比較で命令数は未計測。
+
+固定Mathlib先頭8,441,206行（SHA-256 `a06c2dc0b653216a07236946a1b3516b2b1df7c30d930fcdd081706008b1f5df`）は、同じ隔離条件で3実装とも受理した。初回実行はlean-meatがCPU 4.37秒、壁時計8.76秒、最大RSS 2,008,664 KiB、固定Leanが48.69秒、114.09秒、1,077,452 KiB、Scopecheckが48.09秒、73.02秒、395,624 KiB。CPU時間はScopecheckがlean-meatの11.00倍。初回の壁時計は同居していた全体検査の終了をまたぐため、競争力の倍率にはCPU時間のみを使った。ログは `profile/bench-external-isolated-prefix-8441206.tsv`。
+
+2026/12/31 18:51に各3回の測定が揃った。lean-meatの中央値はCPU 4.41秒、壁時計8.79秒、最大RSS 2,008,664 KiB、固定Leanは48.69秒、114.09秒、1,077,452 KiB、Scopecheckは50.13秒、99.87秒、395,544 KiB。ScopecheckのCPU時間はlean-meatの11.37倍。CPUの観測範囲はそれぞれ4.37〜4.51秒、47.13〜49.89秒、48.09〜57.41秒。3実装とも全試行で受理した。
+
+外部比較に使った同じバイナリと8,441,206行を `--phase-times` 付きで再測定した。CPU72.024秒の内訳は読み込み・パース・項構築1.291秒、型変換49.358秒（68.5%）、その他のカーネル処理21.375秒。処理別計測のCPU時間は計測なしの中央値50.13秒と別の実測。50.13秒からlean-meatの2倍の8.82秒へ達するには、総CPUを82.4%減らす必要がある。観測した内訳で型変換の時間を全て省いても31.5%が残るため、型推論や再試行で行う同じ検査の繰り返しも対象にする。ログは `profile/phase-external-scopecheck-prefix-8441206.log`。
+
+Callgrind 3.26.0の利用者領域での実行を確認した。固定Mathlib先頭461,789行ではScopecheckが4,218,565,647、固定Leanが8,742,823,650命令参照を記録し、両者とも受理した。入力SHA-256は上記の461,789行と同じ。lean-meatはCallgrindが見せるCPU命令セットで起動を保留した。ログは `profile/bench-callgrind-prefix-461789.tsv`。Callgrindの命令参照数と、Arenaのハードウェア命令数は別の測定値。
+
+### 18:29 の全体実行の停止
+
+現行版は圏論の `CategoryTheory.Cat.FreeReflRel` を越え、固定Mathlib先頭73,315,466行を受理した。73,315,467行目の `_private.Mathlib.AlgebraicGeometry.IdealSheaf.Subscheme.0.AlgebraicGeometry.Scheme.IdealSheafData.glueDataObjMap_ι` で作業量上限に達し、終了値2を返した。ユーザーCPU 869.38秒、壁時計1481.44秒、最大RSS 2,505,716 KiB。固定Leanは同じ全体入力を受理している。ログは `profile/stage-mathlib-uniform-inductive-v2.log`。
+
+対象宣言を固定Mathlibから再輸出した依存閉包は3,137,035行で、SHA-256は `35e5652b27cdcfce286a8aedf5596dc1fc7849615e54dc22ce6a838ded3c0044`。固定Leanは受理した。ログは `profile/reference-glue-data-obj-map-iota.log`。
+
+### 18:41 の停止宣言の再プレイ
+
+証明型の再帰比較・構造体の証明フィールド照合を有効にし、16M workの範囲で試した。引数比較ごとの探索制限を外した一括βでは、宇宙キャッシュ無効時に宇宙比較12,966,186 workで上限に達し、有効時は1,115 workで宣言を受理した。逐次βでも受理した。対象部分のCPU時間は一括βで0.224546秒（保留）から0.202075秒（受理）、逐次βで0.227361秒（保留）から0.188200秒（受理）。依存閉包の読み込み時間は含まれない。旧方式が保留したため、受理完了時間の倍率は算出していない。ログは `profile/replay-glue-data-obj-map-iota-proof-unbounded.txt` と `profile/replay-glue-data-obj-map-iota-universe-cache-unbounded.txt`。
+
+通常検査の証明型フォールバックに、従来の方式が保留した場合だけ、同じ宣言全体の予算で引数比較ごとの制限を外し、宇宙比較を再利用する試行を追加した。検証で使った既存の宣言全体の予算は16M work。試行ごとに宣言のキャッシュ世代が変わり、失敗は受理に用いない。
+
+実験の `--typed-spine-proofs` は、型の検査を終えた二つの適用で、ヘッドと先行引数の一致を確かめてから、現在の引数の共通の型が命題である場合だけ個々の証明の照合を省く。上記の再プレイとの併用で両β方式が受理し、一括βの対象CPUは0.202075秒から0.126019秒、逐次βは0.188200秒から0.131586秒になった。独立42件では従来と同じ判定。追加の独立入力では、同じ命題の証明を替えた正例2件を両カーネルが受理し、先行する自然数または命題を替えた2件は固定Leanが拒否し、Scopecheckは保留した。公式小規模パックへの常時適用の初回試行では正例に時間切れが出たため、通常の全体検査設定には加えていない。ログは `profile/replay-glue-data-obj-map-iota-universe-cache-typed.txt`、`profile/typed-spine-independent/results.tsv` と `profile/corpus-experiment-typed-spine-proofs-filewise.json`。
+
+ηの文脈内で保留した比較を読み直すとき、呼び元にもη探索で保留したことが伝わるよう修正した。宣言・比較対象・比較モード・ηの先祖列が同じ場合に限って再利用する `--stable-eta-contexts` も試した。停止宣言の受理には至らず、通常の全体検査設定には加えていない。
+
+### 18:51 の査読後の検証
+
+固定Mathlib全体の帰納型7,542ブロック、7,575族、10,822コンストラクタを読み取り専用で走査した。ブロックの相互型数の最大は12、パラメータ数は28、添字数は7、族あたりコンストラクタ数は64、入れ子数は9、コンストラクタあたりフィールド数は53で、この六つの個数上限を超えた入力は0件だった。型・正性・リカーサ規則は通常検査で照合する。ログは `profile/mathlib-inductive-bounds-20261231.txt`。
+
+ηの循環を止めたフレームを追跡し、呼び元ですでに活動中だったηフレームに依存する比較の失敗を宣言全体のキャッシュから除外した。再プレイで宇宙キャッシュと制限なしの引数比較を併用すると、`glueDataObjMap_ι` は一括β・逐次βの双方で受理した。対象CPUは0.006798秒・0.008343秒、型変換は8,597・8,014 work。変更前の同じ設定はそれぞれ16M workで保留していたため、受理完了時間の倍率は算出できない。ログは `profile/replay-glue-data-obj-map-iota-matrix.txt` と `profile/replay-glue-data-obj-map-iota-dependencies-matrix.txt`。
+
+再プレイ用ソースを `profile/source-snapshots/conversion-matrix-20261231T1847.tar` に保存した。SHA-256は `d47ba470342d9709a8354ccf50d1fb29f47f8a43924ee45814b8d7ac69f94f7f`。
+
+### 通常検査と採点対象の進捗
+
+η循環の依存追跡を証明型フォールバックに組み込んだバイナリは、`glueDataObjMap_ι` の依存閉包3,137,035行・21,554宣言を通常検査で受理した。CPU 26.75秒、壁時計26.76秒、最大RSS 247,088 KiB。標準構成の小規模493件は正例232件受理・26件保留、反例154件拒否・81件保留、誤判定・時間切れ・既存の正判定の退行は0件だった。固定Mathlib全体の再検査を開始した。ログは `profile/stage-glue-data-obj-map-iota-proof-eta-tracked.log`、`profile/corpus-proof-eta-tracked-filewise.json` と `profile/stage-mathlib-proof-eta-tracked.log`。
+
+使用したバイナリのSHA-256は `8b68a4e74a06bd92fafacc8cf1c5fe64bf03ec2f96e30bc8c784745a7a43e7a7`、対応ソース `profile/source-snapshots/proof-eta-tracked-20261231.tar` は `d9874e45daeb652e207a7d8fe26c9dabfe83bf74d6ff1d8d761831503b744f83`。
+
+公式スナップショット `cb9adefe` の採点対象は正例268件、反例235件。小規模パックの全493件はSHAが対応し、差分の採点対象は追加正例10件。追加の `perf/grind-ring-5` は公開SHAの入力を固定LeanとScopecheckが受理した。`perf/unit-like-eta-fail` は公開SHAが一致し固定Leanは受理、Scopecheckは261,175行目で深さ上限による保留だった。採点外12件も公開SHAへの一致を確認し、Scopecheckは受理3・拒否3・保留6だった。ログは `profile/arena-perf-cb9adefe/verdicts.tsv` と `profile/arena-corner-cb9adefe/verdicts-proof-eta-tracked.tsv`。
+
+明示スタックの再試行では、展開前の比較が深さ上限に達した場合にも、残りの同じ作業予算で簡約を続ける。この修正で `perf/unit-like-eta-fail` の261,175行・35宣言を通常検査で受理した。最大深さは512、CPUは0.21秒、壁時計0.71秒、最大RSS 109,816 KiB。結論の自然数を1に差し替えた変異は、固定Leanが拒否しScopecheckが保留した。変異入力のSHA-256は `bc90321ebde16f3e7cede00b8e314602e35b2c2f36feb85efa17f96605a4c68a`。ログは `profile/arena-perf-cb9adefe/stage-unit-like-eta-fail-depth-congruence.log` と同ディレクトリの変異ログ。
+
+### 代入・型変換の試作と再試行の実測
+
+`--beta-closures` は一括βの本体を式IDと束縛環境で保持し、弱頭簡約で必要になった変数の値を引いて、残った式と引数だけを実体化する試作。独立46件の判定は一致した。固定Mathlib先頭2,325,731行の各3回のCPU中央値は8.12秒から8.51秒に増え、一時項キャッシュの再利用回数は32,022,916回から37,108,654回に増えた。段階的δ展開、閉じた単相の入力式の型を宣言間で保持する方式、βの遅延代入を同一の先頭461,789行で比較すると、基準0.68秒に対して各0.69秒、0.72秒、0.70秒だった。段階的δ展開では独立正例 `natSubStep-valid` が保留に変わった。3つとも全体検査の設定から外して比較用に残した。ログは `profile/bench-beta-closures-prefix-2325731.tsv`、`profile/bench-conversion-prototypes-prefix-461789.tsv` と `profile/conversion-prototypes-probes.tsv`。
+
+`--check-attempts` で固定Mathlib先頭8,441,206行を受理した際、通常の宣言本体の成功は61,082回、途中で保留または拒否した試行は5,783回だった。成功した本体検査はCPU38.750秒、失敗した本体検査は31.913秒。失敗試行の作業量は500,289,260 work。標準の手順は59,823件を受理し、証明フィールド照合を使う手順では一括βが1,085件、逐次βが1件を受理した。計測全体のCPUは72.159秒。ログは `profile/phase-attempts-scopecheck-prefix-8441206.log`。
+
+同じバイナリ・同じ入力の処理別計測で、証明フィールド照合を初手に置くとCPU57.388秒、再帰的な証明型比較も初手に置くと39.113秒で、両構成とも受理した。基準の72.159秒から合わせて45.8%減り、途中で失敗した試行は5,783回から59回、失敗試行のCPUは31.913秒から5.697秒に減った。最大RSSは基準395,904 KiB、両方式を初手で使う構成261,084 KiB。この比較は計測を有効にした各1回。ログは `profile/phase-attempts-scopecheck-prefix-8441206-fields.log` と `profile/phase-attempts-scopecheck-prefix-8441206-fields-recursive.log`。
+
+### 同一ArenaデプロイでのMathlib全体
+
+公式結果を2026/12/31 17:43 JST公開の revision `cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8` から取得した。命令数のGは10億、Tは1兆。Arenaの順位表は60億命令あたり1仮想秒で表示する。Scopecheck接頭辞のローカル計測値との倍率は算出していない。[公式順位表と計測方式](https://arena.lean-lang.org/)
+
+| 順位 | チェッカー | 命令数 | 壁時計 | 最大RSS |
+|---:|---|---:|---:|---:|
+| 1 | [leaner](https://arena.lean-lang.org/run/leaner/mathlib/) | 33.4 G | 13.1 s | 14.0 GB |
+| 2 | [lojok](https://arena.lean-lang.org/run/lojok/mathlib/) | 64.0 G | 24.4 s | 6.8 GB |
+| 3 | [lean-meat](https://arena.lean-lang.org/run/lean-meat/mathlib/) | 66.6 G | 55.0 s | 13.5 GB |
+| 4 | [bee-lean](https://arena.lean-lang.org/run/bee-lean/mathlib/) | 74.0 G | 65.3 s | 10.9 GB |
+| 5 | [diesis](https://arena.lean-lang.org/run/diesis/mathlib/) | 83.2 G | 13.3 s | 8.9 GB |
+| 6 | [doppio](https://arena.lean-lang.org/run/doppio/mathlib/) | 99.1 G | 60.7 s | 10.7 GB |
+| 7 | [pluplu](https://arena.lean-lang.org/run/pluplu/mathlib/) | 155.7 G | 5.10 s | 3.7 GB |
+| 8 | [sieve](https://arena.lean-lang.org/run/sieve/mathlib/) | 156.6 G | 11.1 s | 3.0 GB |
+| 9 | [orleans](https://arena.lean-lang.org/run/orleans/mathlib/) | 167.9 G | 6.76 s | 5.0 GB |
+| 10 | [lean-jl](https://arena.lean-lang.org/run/lean-jl/mathlib/) | 178.7 G | 1.80 min | 12.4 GB |
+| 比較用 | [公式Lean](https://arena.lean-lang.org/run/official/mathlib/) | 7.2 T | 10.8 min | 5.7 GB |
+
+Arenaの全体値では首位の命令数は公式Leanの約1/216、10位は約1/40。現在の首位基準は同じ全体入力で約334億命令を下回ること。Scopecheckの公式順位と、上位への倍率は全体完走後に公式方式で評価する。
