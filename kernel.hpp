@@ -277,6 +277,7 @@ public:
     uint64_t simultaneous_beta = 0;
     uint64_t sequential_retries = 0;
     uint64_t reused_batch_open = 0;
+    uint64_t reused_batch_calls = 0, charged_batch_work = 0;
     uint64_t measured_batch_calls = 0, largest_batch_work = 0, measured_batch_collisions = 0;
     uint64_t reused_temporary = 0;
     uint64_t measured_temporary_nodes = 0;
@@ -418,6 +419,12 @@ public:
     SCOPE_OPTION(memoize_batch_open, false, true);
     unsigned batch_open_threshold = 0;
     unsigned batch_open_cache_bits = 12;
+    static constexpr unsigned batch_call_capacity = 12;
+    unsigned batch_call_limit = batch_call_capacity;
+    void enable_batch_calls(unsigned bits) {
+        if (bits < 12 || bits > 18) throw std::invalid_argument("batch call cache size");
+        batch_calls.resize(size_t{1} << bits);
+    }
     SCOPE_OPTION(measure_batch_calls, false, false);
     SCOPE_OPTION(memoize_fused_open, false, false);
     SCOPE_OPTION(trim_batch_open, false, false);
@@ -1149,6 +1156,7 @@ private:
     }
     void set_params(const std::vector<Id>& params) {
         if (++epoch == 0) {
+            std::fill(batch_calls.begin(), batch_calls.end(), BatchCall{});
             std::fill(inference_cache.begin(), inference_cache.end(), Inferred{});
             open_cache.fill({});
             std::fill(close_cache.begin(), close_cache.end(), Opened{});
@@ -1655,6 +1663,18 @@ private:
     std::vector<BatchOpen> wide_batch_open_cache;
     Id batch_open_stamp = 0;
     unsigned batch_open_until_cache = 0;
+    // Entries own their argument IDs. Declaration rollback invalidates them
+    // before an ID can be reused for a different local or universe instance.
+    struct BatchCall {
+        Id epoch, term, result;
+        unsigned work;
+        uint16_t count, depth;
+        std::array<Id, batch_call_capacity> values;
+    };
+    std::vector<BatchCall> batch_calls;
+#ifdef SCOPECHECK_TEST_BATCH_CALLS
+    friend struct BatchCallTests;
+#endif
     struct BatchVisitCounter {
         Kernel& kernel;
         bool active;

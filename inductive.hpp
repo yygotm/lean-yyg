@@ -1180,8 +1180,47 @@ inline Id Kernel::open_many(Id id, std::span<const Id> values, unsigned depth) {
         values = values.last(std::min<size_t>(extent, values.size()));
         if (values.size() == 1) return open(id, values.front(), 0, depth);
     }
-    begin_batch_open();
-    return open_batch_term(id, values, 0, depth);
+    auto compute = [&] {
+        begin_batch_open();
+        return open_batch_term(id, values, 0, depth);
+    };
+    if (batch_calls.empty() || !in_declaration || iterative_substitution || spine_expired ||
+        depth >= max_depth || terms[id].op == Op::Bound) return compute();
+
+    // A free index selects from the end. Extra outer arguments cannot
+    // affect the result once every free index is covered.
+    const size_t count = std::min<size_t>(values.size(), terms[id].loose);
+    if (!count || count > batch_call_limit || count > batch_call_capacity) return compute();
+    const auto key = values.last(count);
+    Id hash = id * 2654435761u;
+    for (Id arg : key) hash = (hash ^ arg) * 2246822519u;
+    auto& slot = batch_calls[(hash ^ (hash >> 15)) & (batch_calls.size() - 1)];
+    if (slot.epoch == epoch && slot.term == id && slot.count == count &&
+        std::equal(key.begin(), key.end(), slot.values.begin())) {
+        // A shallower replay fits. Otherwise the number of charged steps
+        // bounds the depth of this recursive substitution (including lift).
+        // Let step() handle all budget boundaries, including soft cutoffs.
+        if ((depth <= slot.depth || slot.work <= max_depth - depth) &&
+            fuel > slot.work && fuel - slot.work > spine_fuel_floor) {
+            fuel -= slot.work;
+            ++reused_batch_calls;
+            charged_batch_work += slot.work;
+            return slot.result;
+        }
+        return compute();
+    }
+    const unsigned before = fuel;
+    Id result = compute();
+    if (!spine_expired) {
+        slot.epoch = epoch;
+        slot.term = id;
+        slot.result = result;
+        slot.work = before - fuel;
+        slot.depth = static_cast<uint16_t>(depth);
+        slot.count = static_cast<uint16_t>(count);
+        std::copy(key.begin(), key.end(), slot.values.begin());
+    }
+    return result;
 }
 
 inline Id Kernel::open_batch_term(Id id, std::span<const Id> values, Id cutoff, unsigned depth) {

@@ -16,7 +16,8 @@ exec "$checker" --legacy-inductives --retry-iterative-declaration \
     --project-before-beta --cache-eta-context-failures --early-proof-comparison \
     --spine-work=4096 --soft-spine-limit --stop-expired-whnf \
     --share-comparison-binders --bidirectional-binders \
-    --batch-infer-application --batch-open-after=64 --batch-binders --batch-checked-application \
+    --batch-infer-application --batch-open-after=64 --batch-call-bits=16 \
+    --batch-binders --batch-checked-application \
     --proof-aware-k --retry-extended-lazy-delta --guard-level-cases \
     --prefer-proof-conversion --prioritize-retries --close-cache --scoped-retry-work=24000000 \
     --track-eta-dependencies --stable-eta-contexts --retry-scoped-input-typing \

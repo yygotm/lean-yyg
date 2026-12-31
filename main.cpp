@@ -960,6 +960,7 @@ int main(int argc, char* argv[]) {
     size_t progress_every = 0;
     bool progress_cpu = false;
     bool progress_work = false;
+    unsigned batch_call_bits = 0, batch_call_values = 0;
     std::vector<size_t> phase_checkpoints;
     const char* path = nullptr;
     arena::Export export_file;
@@ -1203,6 +1204,20 @@ int main(int argc, char* argv[]) {
             export_file.kernel.measure_batch_calls = true;
             export_file.kernel.measure_steps = true;
         }
+        else if (arg.starts_with("--batch-call-bits=") || arg.starts_with("--batch-call-values=")) {
+            const bool bits = arg.starts_with("--batch-call-bits=");
+            auto value = arg.substr(arg.find('=') + 1);
+            unsigned n = 0;
+            auto parsed = std::from_chars(value.data(), value.data() + value.size(), n);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
+                (bits ? n < 12 || n > 18 : !n || n > arena::Kernel::batch_call_capacity)) {
+                std::cerr << (bits ? "expected 12 to 18 batch call cache bits\n"
+                                   : "expected 1 to 12 batch call values\n");
+                return 3;
+            }
+            if (bits) batch_call_bits = n;
+            else batch_call_values = n;
+        }
         else if (arg.starts_with("--batch-cache-bits=")) {
             auto value = arg.substr(std::string_view("--batch-cache-bits=").size());
             unsigned bits = 0;
@@ -1290,6 +1305,7 @@ int main(int argc, char* argv[]) {
                          "[--sequential-iota] [--sequential-beta] [--beta-closures] [--beta-iota-branch] [--direct-iota] "
                          "[--fused-beta-substitution] [--no-beta-retry] "
                          "[--batch-open-cache] [--batch-open-after=N] [--batch-cache-bits=N] [--batch-visit-stats] "
+                         "[--batch-call-bits=N] [--batch-call-values=N] "
                          "[--fused-open-cache] [--trim-batch-open] "
                          "[--batch-infer-application] [--batch-binders] [--batch-checked-application] [--no-intern-temporary] "
                          "[--early-proof-comparison] [--early-typed-proofs] [--erase-annotations] "
@@ -1316,6 +1332,11 @@ int main(int argc, char* argv[]) {
         std::cerr << argv[i] << ": " << conflict.what() << '\n';
         return 3;
     }
+    if (batch_call_values && !batch_call_bits) {
+        std::cerr << "--batch-call-values requires --batch-call-bits\n";
+        return 3;
+    }
+    if (batch_call_values) export_file.kernel.batch_call_limit = batch_call_values;
     if (!path) { std::cerr << "expected an export file path\n"; return 3; }
     if (load_only && (export_file.diagnose_line || export_file.diagnose_on_decline)) {
         std::cerr << "diagnosis requires a checked prefix\n";
@@ -1325,6 +1346,7 @@ int main(int argc, char* argv[]) {
     if (!input) { std::cerr << "could not open the export\n"; return 3; }
     const auto start = std::chrono::steady_clock::now();
     try {
+        if (batch_call_bits) export_file.kernel.enable_batch_calls(batch_call_bits);
         if (wide_caches) export_file.kernel.enable_wide_caches();
         auto cpu_start = progress_cpu || export_file.measure_phases || export_file.measure_declarations
                          ? std::clock() : std::clock_t{};
@@ -1495,6 +1517,8 @@ int main(int argc, char* argv[]) {
                       << " telescope_fallbacks=" << export_file.kernel.telescope_fallbacks
                       << " deferred_whnf_tasks=" << export_file.kernel.deferred_whnf_tasks
                       << " reused_batch_open=" << export_file.kernel.reused_batch_open
+                      << " reused_batch_calls=" << export_file.kernel.reused_batch_calls
+                      << " charged_batch_work=" << export_file.kernel.charged_batch_work
                       << " reused_temporary=" << export_file.kernel.reused_temporary
                       << " seconds=" << elapsed << '\n';
         }
