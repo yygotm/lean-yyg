@@ -1021,6 +1021,15 @@ int main(int argc, char* argv[]) {
         }
         else if (arg == "--compare-suspended-spines") export_file.kernel.compare_suspended_spines = true;
         else if (arg == "--bounded-spine-search") export_file.kernel.bounded_spine_search = true;
+        else if (arg == "--batch-exposed-beta") export_file.kernel.batch_exposed_beta = true;
+        else if (arg == "--soft-spine-limit") {
+            export_file.kernel.bounded_spine_search = true;
+            export_file.kernel.soft_spine_limit = true;
+        }
+        else if (arg == "--search-stats") {
+            export_file.kernel.measure_search = true;
+            export_file.kernel.measure_steps = true;
+        }
         else if (arg == "--typed-spine-proofs") export_file.kernel.typed_spine_proofs = true;
         else if (arg == "--reverse-type-comparison") export_file.kernel.reverse_type_comparison = true;
         else if (arg == "--share-comparison-binders") export_file.kernel.share_comparison_binders = true;
@@ -1128,6 +1137,16 @@ int main(int argc, char* argv[]) {
         else if (arg == "--diagnose-scoped-whnf") export_file.diagnose_scoped_whnf = true;
         else if (arg == "--diagnose-extended-lazy-delta") export_file.diagnose_extended_lazy_delta = true;
         else if (arg == "--diagnose-ranked-lazy-delta") export_file.diagnose_ranked_lazy_delta = true;
+        else if (arg.starts_with("--universe-cache-bits=") || arg.starts_with("--infer-cache-bits=")) {
+            auto value = arg.substr(arg.find('=') + 1);
+            unsigned bits = 0;
+            auto parsed = std::from_chars(value.data(), value.data() + value.size(), bits);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || bits < 12 || bits > 16) {
+                std::cerr << "expected typing cache bits in [12, 16]\n";
+                return 3;
+            }
+            export_file.kernel.configure_typing_cache(arg.starts_with("--universe-"), bits);
+        }
         else if (arg.starts_with("--wide-cache-bits=")) {
             auto value = arg.substr(arg.find('=') + 1);
             unsigned bits = 0;
@@ -1238,7 +1257,7 @@ int main(int argc, char* argv[]) {
                          "[--no-spine-first] [--structural-spine-levels] [--lazy-delta] [--extended-lazy-delta] "
                          "[--ranked-lazy-delta] [--staged-delta] "
                          "[--iterative-application] [--iterative-binders] [--wide-caches] [--wide-cache-bits=N] "
-                         "[--cache-failed-equalities] "
+                         "[--cache-failed-equalities] [--infer-cache-bits=N] [--universe-cache-bits=N] "
                          "[--checked-conversion-inference] [--project-before-beta] [--cache-eta-context-failures] "
                          "[--stable-eta-contexts] [--track-eta-dependencies] [--diagnose-stable-eta-contexts] "
                          "[--diagnose-conversion-matrix] [--diagnose-on-decline] "
@@ -1263,6 +1282,7 @@ int main(int argc, char* argv[]) {
                          "[--fused-open-cache] [--trim-batch-open] "
                          "[--batch-infer-application] [--batch-binders] [--batch-checked-application] [--no-intern-temporary] "
                          "[--early-proof-comparison] [--early-typed-proofs] [--erase-annotations] "
+                         "[--soft-spine-limit] [--search-stats] [--batch-exposed-beta] "
                          "[--no-share-universes] [--line-reader] [--diagnose-line=N] "
                          "[--diagnose-proof-types] [--diagnose-proof-fields] [--diagnose-early-proofs] "
                          "[--diagnose-early-typed-proofs] [--diagnose-spine-closures] [--diagnose-bounded-spines] "
@@ -1384,6 +1404,19 @@ int main(int argc, char* argv[]) {
             std::cerr << " other=" << total - attributed << " total=" << total << '\n';
         }
         export_file.kernel.print_batch_calls(std::cerr);
+        if (export_file.kernel.measure_search) {
+            const auto& k = export_file.kernel;
+            std::cerr << "search soft=" << k.soft_expirations << " throws=" << k.hard_unwinds
+                      << " no_reentry=" << k.no_reentry << " reentry_le_8_64_512_2048_4096=";
+            for (auto n : k.reentry_work) std::cerr << n << ' ';
+            std::cerr << "let_open=" << k.let_open_work << " beta_open=" << k.beta_open_work << '\n';
+            auto report = [](const char* name, const auto& v) {
+                std::cerr << name << " hit=" << v.hit << " cold=" << v.cold << " collision=" << v.collision << '\n';
+            };
+            report("infer_table", k.infer_events);
+            report("universe_table", k.specialize_events);
+            std::cerr << "exposed_groups=" << k.exposed_groups << " arguments=" << k.exposed_arguments << '\n';
+        }
         if (export_file.kernel.measure_open_lengths) {
             const auto& k = export_file.kernel;
             for (unsigned j = 0; j < k.open_lengths.size(); ++j)
@@ -1457,6 +1490,9 @@ int main(int argc, char* argv[]) {
         return 2;
     } catch (const arena::Invalid& e) {
         std::cerr << path << ':' << export_file.lines << ": " << e.what() << '\n';
+        if (export_file.kernel.measure_search)
+            std::cerr << "search soft=" << export_file.kernel.soft_expirations
+                      << " throws=" << export_file.kernel.hard_unwinds << '\n';
         if (stats && export_file.kernel.native_nat_division)
             std::cerr << "native_division_steps=" << export_file.kernel.native_division_steps
                       << " div_certificate=" << std::quoted(export_file.kernel.div_certificate)
@@ -1466,6 +1502,9 @@ int main(int argc, char* argv[]) {
         return 1;
     } catch (const arena::Decline& e) {
         std::cerr << path << ':' << export_file.lines << ": " << e.what() << '\n';
+        if (export_file.kernel.measure_search)
+            std::cerr << "search soft=" << export_file.kernel.soft_expirations
+                      << " throws=" << export_file.kernel.hard_unwinds << '\n';
         if (stats) std::cerr << "native_nat_mask=" << export_file.kernel.native_flags()
                              << " native_nat_steps=" << export_file.kernel.native_nat_steps
                              << " native_big_nat_steps=" << export_file.kernel.native_big_nat_steps

@@ -266,6 +266,13 @@ public:
     uint64_t fused_projections = 0;
     uint64_t suspended_spine_successes = 0;
     uint64_t spine_search_cutoffs = 0;
+    bool soft_spine_limit = false, measure_search = false;
+    bool batch_exposed_beta = false;
+    uint64_t exposed_groups = 0, exposed_arguments = 0;
+    uint64_t soft_expirations = 0, hard_unwinds = 0, no_reentry = 0;
+    std::array<uint64_t, 5> reentry_work{};
+    Profile::Lookups infer_events{}, specialize_events{};
+    uint64_t let_open_work = 0, beta_open_work = 0;
     uint64_t proof_aware_k_reductions = 0;
     bool measure_k_major = false;
     struct KMajorStats {
@@ -962,6 +969,16 @@ private:
 public:
     void check_inductive(std::vector<Inductive> groups, std::vector<AuxiliaryRecursor> auxiliaries);
     void check_quotient(Decl declaration, QuotKind kind, bool legacy);
+    void configure_typing_cache(bool universe, unsigned bits) {
+        if (bits < 12 || bits > 16) throw Invalid("invalid cache size");
+        if (universe) {
+            universe_shift = 32 - bits;
+            universe_cache.resize(size_t{1} << bits);
+        } else {
+            inference_shift = 32 - bits;
+            inference_cache.resize(size_t{1} << bits);
+        }
+    }
     void enable_wide_caches() {
         size_t capacity = size_t{1} << wide_cache_bits;
         wide_open.resize(capacity);
@@ -1104,10 +1121,10 @@ private:
     }
     void set_params(const std::vector<Id>& params) {
         if (++epoch == 0) {
-            inference_cache.fill({});
+            std::fill(inference_cache.begin(), inference_cache.end(), Inferred{});
             open_cache.fill({});
             std::fill(close_cache.begin(), close_cache.end(), Opened{});
-            universe_cache.fill({});
+            std::fill(universe_cache.begin(), universe_cache.end(), Specialized{});
             normal_cache.fill({});
             equality_cache.fill({});
             temporary_cache.fill({});
@@ -1556,15 +1573,17 @@ private:
     std::unordered_map<std::array<Id, 4>, Id, DeferredBinderHash> deferred_binders;
     unsigned fuel = 0;
     unsigned spine_fuel_floor = 0;
+    bool spine_expired = false, measured_reentry = false;
     struct SpineSearchLimit {};
     struct Inferred { Id epoch, term, type; };
-    std::array<Inferred, 4096> inference_cache{};
+    unsigned inference_shift = 20, universe_shift = 20;
+    std::vector<Inferred> inference_cache{4096};
     std::array<Inferred, 4096> checked_inference_cache{};
     struct Opened { Id epoch, term, replacement, cutoff, result; };
     std::array<Opened, 4096> open_cache{};
     std::vector<Opened> close_cache;
     struct Specialized { const Id* params; Id epoch, term, start, result; };
-    std::array<Specialized, 4096> universe_cache{};
+    std::vector<Specialized> universe_cache{4096};
     struct Normal { Id epoch, term, result, mode; };
     std::array<Normal, 4096> normal_cache{};
     struct NormalPath {
@@ -1804,6 +1823,12 @@ private:
         return missing;
     }
     void cache_event(Cache cache, bool hit, bool occupied) {
+        if (measure_search && (cache == Cache::Infer || cache == Cache::Specialization)) {
+            auto& counts = cache == Cache::Infer ? infer_events : specialize_events;
+            if (hit) ++counts.hit;
+            else if (occupied) ++counts.collision;
+            else ++counts.cold;
+        }
         if (!profiling) return;
         auto& data = profiling->cache[static_cast<size_t>(cache)];
         if (hit) ++data.hit;
@@ -1836,7 +1861,15 @@ private:
         }
         if (depth >= max_depth) throw Decline("kernel recursion depth limit");
         if (fuel == 0) throw Decline("kernel work limit");
-        if (bounded_spine_search && spine_fuel_floor && fuel <= spine_fuel_floor) throw SpineSearchLimit{};
+        if (bounded_spine_search && spine_fuel_floor && fuel <= spine_fuel_floor) {
+            if (!soft_spine_limit) throw SpineSearchLimit{};
+            if (!spine_expired) {
+                spine_expired = true;
+                ++spine_search_cutoffs;
+                ++soft_expirations;
+            }
+            if (fuel <= 1 || spine_fuel_floor - fuel >= 4096) throw SpineSearchLimit{};
+        }
         if (profiling) ++profiling->work[static_cast<size_t>(work)];
         if (measure_steps) ++measured_steps[static_cast<size_t>(work)];
         --fuel;
@@ -2178,7 +2211,7 @@ private:
         if (!specialize_universes) return instantiate_uncached(id, params, start, depth);
         if (!terms[id].polymorphic) return id;
         auto key = (id * 2654435761u) ^ (start * 2246822519u);
-        auto& slot = universe_cache[key >> 20];
+        auto& slot = universe_cache[key >> universe_shift];
         if (slot.epoch == epoch && slot.term == id && slot.start == start && slot.params == params.data()) {
             cache_event(Cache::Specialization, true, true);
             ++reused_universes;
@@ -2537,7 +2570,10 @@ private:
 #endif
         return false;
     }
-    Id whnf(Id id, unsigned depth, bool delta, bool hold = false) {
+    // Frames are borrowed only along the function side of a nested application.
+    // A result consuming an outer argument is not a WHNF of the inner term.
+    struct OuterArgument { Id argument; OuterArgument* next; };
+    Id whnf(Id id, unsigned depth, bool delta, bool hold = false, OuterArgument* outer = nullptr) {
         SCOPE_TERM_ROLE(Inspect);
         auto op = terms[id].op;
         if (op != Op::App && op != Op::Let && op != Op::Proj && !(delta && op == Op::Const)) return id;
@@ -2549,7 +2585,7 @@ private:
             // frame. Fuel and the checked environment remain in the same scope.
             if (depth >= 3 * max_depth / 4) throw task;
         }
-        if (!memoize_conversion) return whnf_uncached(id, depth, delta, hold);
+        if (!memoize_conversion) return whnf_uncached(id, depth, delta, hold, outer);
         Id mode = static_cast<Id>(delta) + 2u * hold;
         auto& slot = cache_slot(normal_cache, wide_normal, id * 2654435761u, mode);
         if (slot.epoch == epoch && slot.term == id && slot.mode == mode) {
@@ -2561,14 +2597,16 @@ private:
         uint64_t before = eta_cycle_cutoffs;
         uint64_t before_spine = spine_search_cutoffs;
         if (!memoize_whnf_path) {
-            Id result = whnf_uncached(id, depth, delta, hold);
-            if (before == eta_cycle_cutoffs && before_spine == spine_search_cutoffs)
+            Id result = whnf_uncached(id, depth, delta, hold, outer);
+            if (outer && outer->argument == missing) return result;
+            if (before == eta_cycle_cutoffs && before_spine == spine_search_cutoffs && !spine_expired)
                 slot = {epoch, id, result, mode};
             return result;
         }
         NormalPath path{{}, 0, mode};
-        Id result = whnf_uncached(id, depth, delta, hold, &path);
-        if (before == eta_cycle_cutoffs && before_spine == spine_search_cutoffs) {
+        Id result = whnf_uncached(id, depth, delta, hold, outer, &path);
+        if (outer && outer->argument == missing) return result;
+        if (before == eta_cycle_cutoffs && before_spine == spine_search_cutoffs && !spine_expired) {
             for (unsigned i = 0; i < path.size; ++i) {
                 Id term = path.terms[i];
                 auto& intermediate = cache_slot(normal_cache, wide_normal, term * 2654435761u, mode);
@@ -2585,7 +2623,24 @@ private:
         // such environment and cannot be put on the work list.
         return !terms[term].loose && (!frontier || (defer_scoped_whnf && frontier <= locals.size()));
     }
-    Id whnf_uncached(Id id, unsigned depth, bool delta, bool hold, NormalPath* path = nullptr) {
+    Id open_exposed_lambdas(Id body, Id argument, OuterArgument* outer, unsigned depth) {
+        std::array<Id, 24> values;
+        size_t n = 1;
+        values[0] = argument;
+        while (outer && n < values.size() && terms[body].op == Op::Lam) {
+            step(depth, Work::Beta);
+            values[n++] = outer->argument;
+            body = terms[body].b;
+            outer->argument = missing;
+            outer = outer->next;
+        }
+        ++exposed_groups;
+        exposed_arguments += n;
+        if (profiling) profiling->beta += n;
+        return open_many(body, std::span(values).first(n), depth);
+    }
+    Id whnf_uncached(Id id, unsigned depth, bool delta, bool hold, OuterArgument* outer,
+                     NormalPath* path = nullptr) {
         bool first = true;
         do {
             if (path && !first) {
@@ -2608,7 +2663,7 @@ private:
             auto e = terms[id];
             if (e.op == Op::Let) {
                 if (profiling) ++profiling->zeta;
-                id = open_at(OpenSite::Reduction, e.c, e.b, depth + 1);
+                id = reduction_open(e.c, e.b, depth + 1, true);
                 continue;
             }
             if (e.op == Op::Proj) {
@@ -2644,11 +2699,28 @@ private:
             bool hold_child = delta && hold_numeric_head && native_flags();
             if (iterative_whnf_spines && terms[e.a].op == Op::App)
                 return whnf_application_spine(id, depth, delta, hold, hold_child);
-            Id head = whnf(e.a, depth + 1, delta, hold_child);
+            OuterArgument current{e.b, outer};
+            Id head = whnf(e.a, depth + 1, delta, hold_child,
+                           batch_exposed_beta && batch_beta && !in_deferred_body ? &current : nullptr);
+            if (current.argument == missing) {
+                if (outer && outer->argument == missing) return head;
+                id = head;
+                continue;
+            }
+            if (outer && terms[head].op == Op::Lam && terms[terms[head].b].op == Op::Lam)
+                return open_exposed_lambdas(terms[head].b, e.b, outer, depth + 1);
             auto [result, reduced] = apply_normal_head(id, head, depth, delta, hold, hold_child, false);
             if (!reduced) return result;
             id = result;
         } while (true);
+    }
+    Id reduction_open(Id body, Id value, unsigned depth, bool let) {
+        if (!measure_search) return open_at(OpenSite::Reduction, body, value, depth);
+        auto& visits = measured_steps[static_cast<size_t>(Work::Open)];
+        auto before = visits;
+        Id result = open_at(OpenSite::Reduction, body, value, depth);
+        (let ? let_open_work : beta_open_work) += visits - before;
+        return result;
     }
     std::pair<Id, bool> apply_normal_head(Id id, Id head, unsigned depth, bool delta, bool hold,
                                          bool hold_child, bool try_native) {
@@ -2669,7 +2741,7 @@ private:
         auto h = terms[head];
         if (h.op == Op::Lam) {
             if (profiling) ++profiling->beta;
-            return {open_at(OpenSite::Reduction, h.b, e.b, depth + 1), true};
+            return {reduction_open(h.b, e.b, depth + 1, false), true};
         }
         Id reduction = quot_count < 3 ? missing : reduce_quotient(head, e.b, depth + 1, delta);
         if (reduction == missing && !recursors.empty()) reduction = reduce_iota(head, e.b, depth + 1, delta);
@@ -2698,6 +2770,14 @@ private:
     bool inside_timed_conversion = false;
     bool compare(Id a, Id b, unsigned depth, bool proofs, bool delta) {
         SCOPE_TERM_ROLE(Inspect);
+        if (spine_expired) {
+            if (measure_search && !measured_reentry) {
+                unsigned n = spine_fuel_floor - fuel;
+                ++reentry_work[n <= 8 ? 0 : n <= 64 ? 1 : n <= 512 ? 2 : n <= 2048 ? 3 : 4];
+                measured_reentry = true;
+            }
+            return false;
+        }
         if (a == b) return true;
         if (trace_eq_comparisons && profiling) return compare_with_eq_trace(a, b, depth, proofs, delta);
         if (measure_conversion_time && !inside_timed_conversion) {
@@ -2883,6 +2963,7 @@ private:
         } restore_blocker{current_eta_blocker, current_eta_blocker};
         if (track_eta_dependencies) current_eta_blocker = &blocker;
         bool result = compare_uncached(a, b, depth, proofs, delta);
+        if (spine_expired) return false;
         // A blocker introduced by this comparison can arise again even with
         // an empty caller ancestry. Only caller frames make this result
         // contingent on the caller's eta context.
@@ -2897,6 +2978,7 @@ private:
     }
     bool compare_uncached(Id a, Id b, unsigned depth, bool proofs, bool delta) {
         step(depth, Work::Defeq);
+        if (spine_expired) return false;
         if (delta && in_deferred_body && !in_deferred_task && bool_certified) {
             auto literal_boolean = [&](Id term) {
                 auto e = terms[term];
@@ -2915,10 +2997,12 @@ private:
             if (profiling) ++profiling->early_proofs;
             return true;
         }
+        if (spine_expired) return false;
         if (delta && spine_first && compare_spines(a, b, depth + 1, proofs)) {
             ++congruent_before_unfold;
             return true;
         }
+        if (spine_expired) return false;
         if (delta && compare_suspended_spines && compare_spine_closures(a, b, depth + 1, proofs)) {
             ++suspended_spine_successes;
             return true;
@@ -2950,8 +3034,11 @@ private:
         if (delta && hold_blocked_arithmetic && native_binary_arithmetic &&
             (compare_open_nat_step(a, b, depth + 1) || compare_open_nat_step(b, a, depth + 1))) return true;
 #endif
+        if (spine_expired) return false;
         a = whnf(a, depth + 1, delta);
+        if (spine_expired) return false;
         b = whnf(b, depth + 1, delta);
+        if (spine_expired) return false;
         if (a == b) return true;
 #ifdef SCOPECHECK_GMP
         if (delta && hold_blocked_arithmetic && native_binary_arithmetic && add_certified &&
@@ -3004,6 +3091,7 @@ private:
             default: break;
             }
         }
+        if (spine_expired) return false;
         if (!proofs) return comparison_failed("structural", a, b, depth);
         bool prefix_type_check = measure_application_prefixes && application_prefix_depth == depth;
         if (prefix_type_check) ++application_prefix_type_checks;
@@ -3020,6 +3108,7 @@ private:
                             depth + 1, true, true)) return typed_result(true);
             }
         }
+        if (spine_expired) return false;
         Id a_type = conversion_term_type(a, depth + 1);
         Id a_sort = whnf(conversion_term_type(a_type, depth + 1), depth + 1, true);
         if (terms[a_sort].op == Op::Sort && level_equal(terms[a_sort].a, 0)) {
@@ -3116,19 +3205,29 @@ private:
         return compare(left, right, depth + 1, recursive_proof_types, true);
     }
     bool compare_spines(Id a, Id b, unsigned depth, bool proofs) {
+        if (spine_expired) return false;
         if (!bounded_spine_search || spine_fuel_floor || fuel <= spine_work)
             return compare_spines_unbounded(a, b, depth, proofs);
         spine_fuel_floor = fuel - spine_work;
         struct RestoreFuelFloor {
-            unsigned& floor;
-            ~RestoreFuelFloor() { floor = 0; }
-        } restore{spine_fuel_floor};
+            Kernel& k;
+            ~RestoreFuelFloor() {
+                k.spine_fuel_floor = 0;
+                if (k.spine_expired) {
+                    if (k.measure_search && !k.measured_reentry) ++k.no_reentry;
+                    k.spine_expired = k.measured_reentry = false;
+                }
+            }
+        } restore{*this};
         try {
-            return compare_spines_unbounded(a, b, depth, proofs);
+            bool equal = compare_spines_unbounded(a, b, depth, proofs);
+            return equal && !spine_expired;
         } catch (const SpineSearchLimit&) {
-            ++spine_search_cutoffs;
+            ++hard_unwinds;
+            if (!spine_expired) ++spine_search_cutoffs;
             return false;
         } catch (const Decline& failure) {
+            if (spine_expired) return false;
             if (!resume_deep_comparisons || std::string_view(failure.what()) != "kernel recursion depth limit") throw;
             // A deep speculative comparison can still have a shallow
             // normal form. Leave the reduction path available.
@@ -3165,6 +3264,7 @@ private:
         std::vector<Pair> pending;
         while (a != b && x.op == Op::App && y.op == Op::App) {
             step(depth, Work::Defeq);
+            if (spine_expired) return false;
             if (x.b != y.b) {
                 if constexpr (UseProofDomains) pending.push_back({x.b, y.b, x.a});
                 else pending.emplace_back(x.b, y.b);
@@ -3176,6 +3276,7 @@ private:
         }
         if (a != b && (x.op == Op::App || y.op == Op::App)) return false;
         for (auto it = pending.rbegin(); it != pending.rend(); ++it) {
+            if (spine_expired) return false;
             if constexpr (UseProofDomains) {
                 // Both applications were checked. Equal heads and preceding
                 // arguments give the two current arguments a common domain.
@@ -3380,7 +3481,7 @@ private:
             if (!checked && frame.expected != missing) check_types(type, frame.expected, depth + 1);
             // The exact input, immutable lexical scope and expected type
             // remain valid until this one declaration attempt ends.
-            cache_slot(frame) = {frame.term, frame.scope, frame.expected, type};
+            if (!spine_expired) cache_slot(frame) = {frame.term, frame.scope, frame.expected, type};
             inferred = type;
             pending.pop_back();
         };
@@ -3503,8 +3604,12 @@ private:
             record_types(actual, expected);
             throw;
         }
+        // A nested type check cannot turn a cancelled comparison into a
+        // rejection. Unwind to the enclosing speculative search instead.
+        if (spine_expired) throw SpineSearchLimit{};
         Id normalized_actual = whnf(actual, depth + 1, true);
         Id normalized_expected = whnf(expected, depth + 1, true);
+        if (spine_expired) throw SpineSearchLimit{};
         const auto a = terms[normalized_actual], b = terms[normalized_expected];
         record_types(normalized_actual, normalized_expected);
         if (a.op == Op::Sort && b.op == Op::Sort) {
@@ -3687,7 +3792,7 @@ private:
     // tables. Raw input must still pass through infer and check_type.
     Id checked_cached_type(Id id) {
         Id key = id * 2654435761u;
-        const auto& verified = inference_cache[key >> 20];
+        const auto& verified = inference_cache[key >> inference_shift];
         if (verified.epoch == epoch && verified.term == id) {
             if (measure_open_lengths) ++checked_verified_hits;
             return verified.type;
@@ -3710,7 +3815,8 @@ private:
         if (cached != missing) return cached;
         Id type = infer_checked_uncached(id, depth);
         // Checking a raw input never reads this cache.
-        cache_slot(checked_inference_cache, wide_checked_inference, id * 2654435761u) = {epoch, id, type};
+        if (!spine_expired)
+            cache_slot(checked_inference_cache, wide_checked_inference, id * 2654435761u) = {epoch, id, type};
         return type;
     }
     Id infer_checked_uncached(Id id, unsigned depth) {
@@ -3769,7 +3875,7 @@ private:
             ++reused_closed_input_types;
             return closed_input_types[id] - 1;
         }
-        auto& slot = inference_cache[(id * 2654435761u) >> 20];
+        auto& slot = inference_cache[(id * 2654435761u) >> inference_shift];
         if (slot.epoch == epoch && slot.term == id) {
             cache_event(Cache::Infer, true, true);
             ++reused;
@@ -3778,6 +3884,7 @@ private:
         cache_event(Cache::Infer, false, slot.epoch == epoch);
         auto started = profile_closed_input_types && persistent ? std::clock() : std::clock_t(-1);
         Id type = infer_uncached(id, depth);
+        if (spine_expired) return type;
         slot = {epoch, id, type};
         if (persistent && !terms[type].loose && !terms[type].polymorphic) {
             if (type < source_terms) pending_closed_input_types.emplace_back(id, type);
@@ -3853,7 +3960,7 @@ private:
         Id head = id;
         Id cursor_type = missing;
         while (terms[head].op == Op::App) {
-            const auto& cached = inference_cache[(head * 2654435761u) >> 20];
+            const auto& cached = inference_cache[(head * 2654435761u) >> inference_shift];
             if (head != id && memoize_inference && cached.epoch == epoch && cached.term == head) {
                 cursor_type = cached.type;
                 break;
@@ -3907,7 +4014,7 @@ private:
             Id type = missing;
             while (terms[cursor].op == Op::App) {
                 if (memoize_inference && terms[cursor].loose == 0) {
-                    const auto& slot = inference_cache[(cursor * 2654435761u) >> 20];
+                    const auto& slot = inference_cache[(cursor * 2654435761u) >> inference_shift];
                     bool hit = slot.epoch == epoch && slot.term == cursor;
                     cache_event(Cache::Infer, hit, slot.epoch == epoch);
                     if (hit) {
@@ -3933,8 +4040,8 @@ private:
                 }
                 check_types(type, frame.domain, depth + 1);
                 type = open_at(OpenSite::Apply, frame.body, arg, depth + 1);
-                if (app != id && memoize_inference && terms[app].loose == 0)
-                    inference_cache[(app * 2654435761u) >> 20] = {epoch, app, type};
+                if (app != id && memoize_inference && terms[app].loose == 0 && !spine_expired)
+                    inference_cache[(app * 2654435761u) >> inference_shift] = {epoch, app, type};
                 pending.pop_back();
             }
             if (pending.empty()) return type;
