@@ -296,6 +296,7 @@ public:
     bool rust_level_forms = false;
     bool compare_suspended_spines = false;
     bool bounded_spine_search = false;
+    unsigned spine_work = 2048;
     bool typed_spine_proofs = false;
     unsigned temporary_cache_ways = 1;
     unsigned substitution_cache_ways = 1;
@@ -3056,10 +3057,9 @@ private:
         return compare(left, right, depth + 1, recursive_proof_types, true);
     }
     bool compare_spines(Id a, Id b, unsigned depth, bool proofs) {
-        constexpr unsigned speculative_work = 2048;
-        if (!bounded_spine_search || spine_fuel_floor || fuel <= speculative_work)
+        if (!bounded_spine_search || spine_fuel_floor || fuel <= spine_work)
             return compare_spines_unbounded(a, b, depth, proofs);
-        spine_fuel_floor = fuel - speculative_work;
+        spine_fuel_floor = fuel - spine_work;
         struct RestoreFuelFloor {
             unsigned& floor;
             ~RestoreFuelFloor() { floor = 0; }

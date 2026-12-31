@@ -1137,16 +1137,20 @@ int main(int argc, char* argv[]) {
             }
             export_file.kernel.wide_cache_bits = bits;
         }
-        else if (arg.starts_with("--work-budget=") || arg.starts_with("--diagnose-work=") ||
+        else if (arg.starts_with("--spine-work=") || arg.starts_with("--work-budget=") || arg.starts_with("--diagnose-work=") ||
                  arg.starts_with("--proof-retry-work=") || arg.starts_with("--scoped-retry-work=")) {
             auto value = arg.substr(arg.find('=') + 1);
             unsigned budget = 0;
             auto parsed = std::from_chars(value.data(), value.data() + value.size(), budget);
             if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || budget == 0) {
-                std::cerr << "expected a positive declaration work budget\n";
+                std::cerr << "expected a positive work budget\n";
                 return 3;
             }
             if (arg.starts_with("--diagnose-work=")) export_file.diagnose_work = budget;
+            else if (arg.starts_with("--spine-work=")) {
+                export_file.kernel.spine_work = budget;
+                export_file.kernel.bounded_spine_search = true;
+            }
             else if (arg.starts_with("--proof-retry-work=")) export_file.kernel.proof_retry_budget = budget;
             else if (arg.starts_with("--scoped-retry-work=")) {
                 export_file.kernel.scoped_retry_budget = budget;
@@ -1236,7 +1240,7 @@ int main(int argc, char* argv[]) {
                          "[--stable-eta-contexts] [--track-eta-dependencies] [--diagnose-stable-eta-contexts] "
                          "[--diagnose-conversion-matrix] [--diagnose-on-decline] "
                          "[--cache-level-checks] [--guard-level-cases] [--rust-level-forms] "
-                         "[--compare-suspended-spines] [--bounded-spine-search] "
+                         "[--compare-suspended-spines] [--bounded-spine-search] [--spine-work=N] "
                          "[--typed-spine-proofs] [--diagnose-typed-spine-proofs] "
                          "[--reverse-type-comparison] [--share-comparison-binders] [--bidirectional-binders] "
                          "[--no-unbounded-spine-retry] [--proof-aware-k] [--k-major-stats] "
