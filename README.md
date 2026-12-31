@@ -3,6 +3,8 @@
 Lean 4 の NDJSON エクスポートを検査する、独立した C++20 チェッカーの試作。公開の Lean 仕様と Arena の入出力契約を参照して実装した。
 [Lean エクスポート形式](https://lean-lang.org/doc/reference/latest/External-Kernels/) · [Arena 提出仕様](https://github.com/leanprover/lean-kernel-arena#contributing-checkers)
 
+2026/12/31 21:02 JSTに、固定Mathlibの118,667,316行・820,355宣言をScopecheckで検査し、受理した。Linux単一コアでCPU 941.29秒、壁時計941.38秒、最大RSS 2,505,932 KiB。公式Arena方式での命令数と順位は未計測。
+
 ## 実装
 
 - 入力式を16バイトのノードとして保持する。開いた de Bruijn 添字の上限と宇宙変数の有無を記録し、置換で変化しない部分木を読み飛ばす。一時式には、その式が参照するローカル変数の最大番号も保持する。
@@ -37,7 +39,7 @@ python3 bench_fragment.py ./scopecheck --shared
 make -B -j1 CPPFLAGS=-DSCOPECHECK_GMP LDLIBS='-lgmpxx -lgmp'
 ```
 
-固定Mathlibの進行中の検査には以下のオプションを使う。入力はMathlib `59eeb892afd065d2c2235b764388c2ea2f47e00b` をLean `v4.38.0-rc1` とlean4export `3.2.0` で輸出したファイルで、SHA-256は `69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290`。[公式Mathlibの入力定義](https://github.com/leanprover/lean-kernel-arena/blob/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/tests/mathlib.yaml)
+固定Mathlibを完走した検査には以下のオプションを使った。入力はMathlib `59eeb892afd065d2c2235b764388c2ea2f47e00b` をLean `v4.38.0-rc1` とlean4export `3.2.0` で輸出したファイルで、SHA-256は `69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290`。[公式Mathlibの入力定義](https://github.com/leanprover/lean-kernel-arena/blob/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/tests/mathlib.yaml)
 
 ```sh
 ./scopecheck --stats --progress-every=1000000 \
@@ -600,6 +602,12 @@ ScopecheckのCPU時間は同じバイナリの従来設定から55.84%減った�
 先頭8,441,206行の閉じた入力型キャッシュでは、12,859件の入力式の型を保存し、183,675回再利用した。結果型自体は閉じていたが、一時領域にあるため保存しなかった推論は754,363回。これは成功した宣言内の推論回数で、相異なる入力式の件数ではない。ログは `profile/persistent-type-counts-prefix-8441206.log`。
 
 ラムダ検査の束縛子列にも遅延代入を試した。固定先頭2,325,731行の各2回では、CPU中央値が基準4.94秒、ラムダ側の試作10.96秒、適用列との併用10.44秒だった。全試行で受理した。ラムダ側は速度が悪化したため採用を見送った。ログは `profile/batch-check-binders/`、ソースのSHA-256は `14f0c06690c61938cacd290b5988171cbc2a27e3a8c0d22cf7d72aaa2b67992f`。
+
+### 固定Mathlibの完走
+
+一括βをスコープ付き再試行に足した構成で、96,218,747行目の停止点を越え、全118,667,316行・820,355宣言を受理した。終了値0。ユーザーCPU 938.49秒、システムCPU 2.80秒、壁時計941.38秒、最大RSS 2,505,932 KiB。バイナリのSHA-256は `c923e4e597f179c0b1cc745642cdbdf03fa5497916cfb5e2f488f653433832c0`。公式固定Leanも同じSHA-256の全入力を受理した。ログは `profile/stage-mathlib-scoped-both.log` と `profile/reference-mathlib-whole.log`。
+
+追加の公式正例Reachabilityは、lean4export 3.1.0の環境で生成し公開SHA-256 `31d06d90f2cd6037bb03f98c771304b0530132be514ea1c63b31f3c975fda065` に一致した。Scopecheckは160行目の旧形式の帰納型宣言で保留した。固定Mathlibの完走と、採点対象503件の全件判定は別の進捗。ログは `profile/arena-reachability-cb9adefe/check.log`。[公式Reachabilityテスト](https://arena.lean-lang.org/test/reachability/)
 
 ### 同一ArenaデプロイでのMathlib全体
 
