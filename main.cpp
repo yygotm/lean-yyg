@@ -910,6 +910,8 @@ int main(int argc, char* argv[]) {
         else if (arg == "--bidirectional-binders") export_file.kernel.bidirectional_binders = true;
         else if (arg == "--no-unbounded-spine-retry") export_file.kernel.retry_unbounded_spines = false;
         else if (arg == "--proof-aware-k") export_file.kernel.proof_aware_k = true;
+        else if (arg == "--k-major-stats") export_file.kernel.measure_k_major = true;
+        else if (arg == "--retry-iterative-declaration") export_file.kernel.retry_iterative_declaration = true;
         else if (arg == "--partial-recursor-eta") export_file.kernel.partial_recursor_eta = true;
         else if (arg == "--eta-function-results") export_file.kernel.eta_function_results = true;
         else if (arg == "--iterative-whnf-spines") export_file.kernel.iterative_whnf_spines = true;
@@ -1121,7 +1123,8 @@ int main(int argc, char* argv[]) {
                          "[--compare-suspended-spines] [--bounded-spine-search] "
                          "[--typed-spine-proofs] [--diagnose-typed-spine-proofs] "
                          "[--reverse-type-comparison] [--share-comparison-binders] [--bidirectional-binders] "
-                         "[--no-unbounded-spine-retry] [--proof-aware-k] [--partial-recursor-eta] [--eta-function-results] "
+                         "[--no-unbounded-spine-retry] [--proof-aware-k] [--k-major-stats] "
+                         "[--retry-iterative-declaration] [--partial-recursor-eta] [--eta-function-results] "
                          "[--iterative-whnf-spines] [--iterative-open] [--iterative-substitution] "
                          "[--scoped-input-typing] [--retry-scoped-input-typing] [--retry-eta-expansion] "
                          "[--retry-suspended-spines] "
@@ -1232,6 +1235,11 @@ int main(int argc, char* argv[]) {
         if (!input.eof() || input.bad()) { std::cerr << "read error\n"; return 3; }
         if (export_file.diagnose_line) { std::cerr << "diagnostic line was not a supported declaration\n"; return 2; }
         export_file.finish();
+        if (export_file.kernel.measure_k_major) {
+            const auto& k = export_file.kernel.k_major;
+            std::cerr << "k_major calls=" << k.calls << " whnf_work=" << k.whnf_work
+                      << " resolved=" << k.resolved << " resolved_work=" << k.resolved_work << '\n';
+        }
         if (export_file.measure_phases) print_phases();
         if (export_file.measure_declarations) {
             auto cpu_end = std::clock();
@@ -1298,6 +1306,7 @@ int main(int argc, char* argv[]) {
                       << " suspended_spine_successes=" << export_file.kernel.suspended_spine_successes
                       << " spine_search_cutoffs=" << export_file.kernel.spine_search_cutoffs
                       << " proof_aware_k_reductions=" << export_file.kernel.proof_aware_k_reductions
+                      << " iterative_declaration_retries=" << export_file.kernel.iterative_declaration_retries
                       << " deferred_whnf_tasks=" << export_file.kernel.deferred_whnf_tasks
                       << " reused_batch_open=" << export_file.kernel.reused_batch_open
                       << " reused_temporary=" << export_file.kernel.reused_temporary
@@ -1334,6 +1343,7 @@ int main(int argc, char* argv[]) {
                              << " suspended_spine_successes=" << export_file.kernel.suspended_spine_successes
                              << " spine_search_cutoffs=" << export_file.kernel.spine_search_cutoffs
                              << " proof_aware_k_reductions=" << export_file.kernel.proof_aware_k_reductions
+                             << " iterative_declaration_retries=" << export_file.kernel.iterative_declaration_retries
                              << " deferred_whnf_tasks=" << export_file.kernel.deferred_whnf_tasks
                              << " sequential_retries=" << export_file.kernel.sequential_retries
                              << " reused_temporary=" << export_file.kernel.reused_temporary << '\n';

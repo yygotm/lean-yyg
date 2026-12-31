@@ -39,9 +39,11 @@ python3 bench_fragment.py ./scopecheck --shared
 make -B -j1 CPPFLAGS=-DSCOPECHECK_GMP LDLIBS='-lgmpxx -lgmp'
 ```
 
-Arena向けの起動方法は `sh run-arena.sh "$IN"`。通常の検査が保留を返す場合は、適用と代入を反復処理する設定で再検査する。再検査にも、型と規則を照合する同じチェッカーを使う。`SCOPECHECK_BINARY` には別の場所に置いたGMP対応バイナリを指定できる。
+Arena向けの起動方法は `sh run-arena.sh "$IN"`。`--retry-iterative-declaration` により、通常の宣言本体の検査が保留になった場合は、その宣言だけを適用と代入の反復処理で再検査する。検査済み環境は保持し、一時項とキャッシュの世代は各試行で切り替える。拒否や入力形式のエラーでは再試行しない。帰納型のブロックには既存の専用処理を使う。入力全体を読み直すシェルの再起動処理は廃止した。`SCOPECHECK_BINARY` には別の場所に置いたGMP対応バイナリを指定できる。
 
-この起動経路を公式小規模493件で検証し、正例244件受理・14件保留、反例156件拒否・79件保留、誤判定・エラー・時間切れ0件だった。従来の受理と拒否は全件維持した。再検査で正例 `folded-constant-first`、`folded-constant-last`、`unroll-versus-evaluate` を受理し、反例 `bvar-index-overflow` を拒否した。最後の反例は固定Leanも拒否した。ログは `profile/arena-entrypoint/corpus.json`。
+この起動経路を公式小規模493件で検証し、正例244件受理・14件保留、反例156件拒否・79件保留、誤判定・エラー・時間切れ0件だった。全体再起動版とファイル単位の判定が一致した。正例 `folded-constant-first`、`folded-constant-last`、`unroll-versus-evaluate` は各1回の宣言再試行で受理し、反例 `bvar-index-overflow` は拒否した。最後の反例は固定Leanも拒否した。ログは `profile/arena-entrypoint/corpus.json` と `profile/k-major-profile/corpus.json`。
+
+固定ConLecheでは同じGMPバイナリ、Linux CPU 10、15 GiB枠、各1回の比較で両方式とも3,798,263行目の `ConLeche.Frontend.scanBinderInfo_agrees` で作業量上限に達した。全体再起動版から宣言再試行版へ変更すると、保留までのCPU時間は173.13秒から121.72秒（29.7%減）、壁時計は173.15秒から121.73秒、最大RSSは406,880 KiBから406,808 KiBになった。ConLecheの全体受理は未達。ログは `profile/k-major-profile/conleche-{old,local}.*`。
 
 固定Mathlibを完走した検査には以下のオプションを使った。入力はMathlib `59eeb892afd065d2c2235b764388c2ea2f47e00b` をLean `v4.38.0-rc1` とlean4export `3.2.0` で輸出したファイルで、SHA-256は `69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290`。[公式Mathlibの入力定義](https://github.com/leanprover/lean-kernel-arena/blob/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/tests/mathlib.yaml)
 
@@ -792,7 +794,36 @@ Navier–Stokes/Eulerの入力は `f9e8bc5b38b6e212696e8a30e3e91517af887bbd` と
 
 7,000万〜8,000万行の代表3位の依存閉包（24,566宣言）は、代入共有を有効にすると再試行を要した宣言が7件から2件、CPUが15.78秒から11.98秒に減った。同区間の代表1位（17,629宣言）は5件から3件に減ったが、CPUが10.14秒から14.15秒に増え、最大RSSも248,528 KiBから409,172 KiBに増えた。両構成とも受理し、代入共有の常時有効化は見送った。
 
+### 遅延展開とK規則の計測
+
+固定の依存閉包に対し、再試行を残したまま、それぞれの展開方式を最初から有効にした。Linux CPU 10、15 GiB、改良PGO版 `133ebc1` で各1回。通常の20–30百万行の代表では16Mの証明再試行、80–90百万行の代表では24Mのスコープ付きWHNFで受理した。遅延δの成功回数だけでは受理に至った試行は特定できない。
+
+| 代表の区間（百万行） | 通常 CPU秒 | 初回から拡張遅延δ | 初回からスコープ付きWHNF |
+|---|---:|---:|---:|
+| 20–30 | 1.53 | 1.57 | 0.51 |
+| 80–90 | 6.41 | 6.42 | 23.69（136,439行で保留） |
+
+`--k-major-stats` はδ展開有効時のK型リカーサで、主引数のWHNFに消費したworkを集計する。ネストした呼び出しのworkは外側にだけ計上し、K規則での照合に成功した件数には内側も含む。次の表は通常のGMPビルドで試行集計を併用した結果。4件すべてで受理した。主引数のWHNFは宣言本体検査の総workと対比して最大でも約0.0112%で、型の照合を先に行う変更は見送った。workはCPU時間や命令数とは別のカーネル内部の指標。
+
+| 代表の区間（百万行） | K呼出 | 主引数WHNF work | K照合成功 | うち外側の主引数WHNF work |
+|---|---:|---:|---:|---:|
+| 20–30 | 40 | 107 | 2 | 0 |
+| 40–50 | 1,309 | 25,958 | 288 | 880 |
+| 70–80 | 3,446 | 10,884 | 1,123 | 3,030 |
+| 80–90 | 4 | 17 | 2 | 0 |
+
+同じ4件をCPU 6で、宣言単位の再試行を有効にして各ビルド1回ずつ測った。全12試行が受理し、追加の宣言単位の再試行は0回だった。CPU合計は通常ビルド28.99秒、合成2件で学習したPGO版29.91秒、独立51件で学習したPGO版26.31秒。合成2件のビルドは再現手順の動作確認用とする。ログは `profile/k-major-profile/compiler-*`。冒頭の632.84秒は宣言単位の再試行を追加する前の `133ebc1` の全体実測で、これら3ビルドのMathlib全体は未計測。
+
 ### コンパイラのプロファイル誘導最適化
+
+Linux、Python 3、C++20対応GCC、GMPの開発用ファイルを用意し、次のどちらかを使う。1行目はリポジトリ内で生成する合成入力2件だけを使う。2行目は `verify_kernel_probes.py` の出力ディレクトリと、標準出力を保存したJSONレポートを使う。
+
+```sh
+python3 build_pgo.py --output scopecheck-synthetic
+python3 build_pgo.py --probes path/to/probes path/to/probes.json --output scopecheck-probes
+```
+
+毎回専用の一時ディレクトリを作り、同一コンパイラ、同一バイナリパスで学習と再ビルドを行う。再検査の終了値が一致したときだけ指定先へ配置する。`.gcda` は配布しない。コンパイルには `CXX`、`CPPFLAGS`、`CXXFLAGS`、`LDFLAGS`、`LDLIBS` を指定できる。固定した[公式ワークフロー](https://github.com/leanprover/lean-kernel-arena/blob/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/.github/workflows/build-and-deploy.yml) はテスト生成より先にチェッカーをビルドする。[Nix環境](https://github.com/leanprover/lean-kernel-arena/blob/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/flake.nix) にPythonとGMPは含まれるが、公式ランナーでのビルドと性能は未検証。ローカルのGCC 15.2では合成2件、独立51件の両方で学習時と最適化後の終了値が一致した。
 
 GCC 15.2で `-fprofile-generate` と `-fprofile-use` を使い、Scopecheck自身の独立検証用に生成した51入力から分岐と呼び出しの頻度を取得した。公式Arena入力は学習に使っていない。カーネルのコードと検査オプションは基準版と共通。Linux CPU 8の15 GiB枠で各2回交互に検査したCPU中央値は、70–80百万行の代表で45.72秒から39.50秒、80–90百万行の代表で21.77秒から19.25秒。いずれも全試行で受理した。
 

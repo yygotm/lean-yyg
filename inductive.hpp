@@ -799,7 +799,30 @@ inline Id Kernel::reduce_iota(Id fn, Id arg, unsigned depth, bool delta) {
     const auto& reduction = it->second;
     if (count != reduction.prefix + reduction.indices) return missing;
 
-    Id major = nat_constructor(whnf(arg, depth + 1, delta));
+    Id major;
+    unsigned major_work = 0;
+    const bool measure_major = measure_k_major && delta && reduction.k && reduction.eta_family == missing;
+    if (measure_major) {
+        // Charge nested major normalization only to the outer call. Also
+        // account for work on the way out of a failed attempt.
+        ++k_major.calls;
+        ++k_major.nesting;
+        struct Charge {
+            Kernel& kernel;
+            unsigned before;
+            unsigned& cost;
+            ~Charge() {
+                if (--kernel.k_major.nesting == 0) {
+                    cost = before - kernel.fuel;
+                    kernel.k_major.whnf_work += cost;
+                }
+            }
+        } charge{*this, fuel, major_work};
+        major = whnf(arg, depth + 1, delta);
+    } else {
+        major = whnf(arg, depth + 1, delta);
+    }
+    major = nat_constructor(major);
     std::vector<Id> fields;
     while (terms[major].op == Op::App) {
         step(depth, Work::Iota);
@@ -861,6 +884,10 @@ inline Id Kernel::reduce_iota(Id fn, Id arg, unsigned depth, bool delta) {
             if (!compare(actual, expected, depth + 1, false, true)) {
                 if (!proof_aware_k || !compare(actual, expected, depth + 1, true, true)) return missing;
                 ++proof_aware_k_reductions;
+            }
+            if (measure_major) {
+                ++k_major.resolved;
+                k_major.resolved_work += major_work;
             }
         }
     }

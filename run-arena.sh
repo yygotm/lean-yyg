@@ -8,7 +8,7 @@ fi
 
 input=$1
 checker=${SCOPECHECK_BINARY:-"$(dirname -- "$0")/scopecheck"}
-set -- "$checker" --legacy-inductives \
+exec "$checker" --legacy-inductives --retry-iterative-declaration \
     --wide-caches --wide-cache-bits=20 --cache-failed-equalities --work-budget=8000000 \
     --gmp-nat --native-nat-division --retry-binary-inputs --retry-held-arithmetic \
     --retry-iterative-typing --proof-retry-work=16000000 --checked-conversion-inference \
@@ -17,11 +17,4 @@ set -- "$checker" --legacy-inductives \
     --proof-aware-k --retry-extended-lazy-delta --guard-level-cases \
     --prefer-proof-conversion --prioritize-retries --close-cache --scoped-retry-work=24000000 \
     --track-eta-dependencies --stable-eta-contexts --retry-scoped-input-typing \
-    --reject-disjoint-constructors --retry-eta-expansion --retry-suspended-spines
-
-"$@" "$input"
-status=$?
-if [ "$status" -eq 2 ]; then
-    exec "$@" --iterative-application --iterative-open "$input"
-fi
-exit "$status"
+    --reject-disjoint-constructors --retry-eta-expansion --retry-suspended-spines "$input"

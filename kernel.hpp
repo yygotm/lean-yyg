@@ -195,6 +195,13 @@ public:
     uint64_t suspended_spine_successes = 0;
     uint64_t spine_search_cutoffs = 0;
     uint64_t proof_aware_k_reductions = 0;
+    bool measure_k_major = false;
+    struct KMajorStats {
+        uint64_t calls = 0, whnf_work = 0, resolved = 0, resolved_work = 0;
+        unsigned nesting = 0;
+    } k_major;
+    bool retry_iterative_declaration = false;
+    uint64_t iterative_declaration_retries = 0;
     uint64_t deferred_whnf_tasks = 0;
     std::string scoped_retry_failure;
     unsigned work_budget = 1'000'000;
@@ -374,10 +381,29 @@ public:
                       (declaration.value == missing || terms[declaration.value].loose == 0),
                       "unbound de Bruijn index in a declaration");
         first_failure = AttemptFailure::Count;
-        const bool preferred = prefer_proof_conversion && !(recursive_proof_types && eta_proof_fields);
-        if (!preferred || !check_preferred_proofs(declaration)) {
-            if (!preferred || !prioritize_retries || !check_priority_retries(declaration))
-                check_default_body(declaration);
+        auto verify = [&] {
+            const bool preferred = prefer_proof_conversion && !(recursive_proof_types && eta_proof_fields);
+            if (preferred && check_preferred_proofs(declaration)) return;
+            if (preferred && prioritize_retries && check_priority_retries(declaration)) return;
+            check_default_body(declaration);
+        };
+        try {
+            verify();
+        } catch (const Decline&) {
+            if (!retry_iterative_declaration || (iterative_application && iterative_open)) throw;
+            // check_body discarded the failed attempt's scratch arena. Keep the
+            // verified environment immutable until the declaration succeeds.
+            struct Restore {
+                Kernel& kernel;
+                bool application, open;
+                ~Restore() {
+                    kernel.iterative_application = application;
+                    kernel.iterative_open = open;
+                }
+            } restore{*this, iterative_application, iterative_open};
+            ++iterative_declaration_retries;
+            iterative_application = iterative_open = true;
+            verify();
         }
         Id name = declaration.name;
         if (retry_held_arithmetic && declaration.kind == DeclKind::Def)
