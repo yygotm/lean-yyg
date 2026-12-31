@@ -18,6 +18,9 @@
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
+#ifdef SCOPECHECK_NODE_PROFILE
+#include <iostream>
+#endif
 #ifdef SCOPECHECK_GMP
 #include <gmpxx.h>
 #endif
@@ -66,6 +69,71 @@ struct Expr {
         : op(operation), loose(extent), polymorphic(poly), a(first), b(second), c(third) {}
 };
 static_assert(sizeof(Expr) == 16);
+
+#ifdef SCOPECHECK_NODE_PROFILE
+// Diagnostic only. Compare the same physical keys as the temporary cache
+// within one attempt. No renumbering, merging or reuse across attempts.
+struct ProfiledTerms : std::vector<Expr> {
+    enum Role { Other, Substitute, Inspect };
+    Role role = Other;
+    struct Scope {
+        ProfiledTerms& table;
+        Role saved;
+        Scope(ProfiledTerms& t, Role r) : table(t), saved(t.role) { table.role = r; }
+        ~Scope() { table.role = saved; }
+    };
+    struct Hash {
+        size_t operator()(const std::array<Id, 4>& key) const {
+            size_t hash = 0;
+            for (Id v : key) hash = (hash ^ v) * 1099511628211ull;
+            return hash;
+        }
+    };
+    struct Totals {
+        uint64_t created = 0, distinct = 0, substituted = 0, inspected = 0;
+        void print(uint64_t line) const {
+            std::cerr << "node_profile line=" << line << " created=" << created
+                      << " distinct=" << distinct << " substituted=" << substituted
+                      << " inspected=" << inspected << '\n';
+        }
+    } total;
+    uint64_t input_line = 0;
+    size_t base = 0;
+    mutable std::vector<unsigned char> origin;
+    void start() {
+        base = size();
+        origin.clear();
+    }
+    void touch(size_t id) const {
+        if (role == Inspect && id >= base && id - base < origin.size() && origin[id - base])
+            origin[id - base] = 2;
+    }
+    const Expr& operator[](size_t id) const { touch(id); return std::vector<Expr>::operator[](id); }
+    Expr& operator[](size_t id) { touch(id); return std::vector<Expr>::operator[](id); }
+    void finish() {
+        std::unordered_set<std::array<Id, 4>, Hash> keys;
+        Totals attempt;
+        for (size_t i = 0; i < origin.size(); ++i) {
+            const auto& e = at(base + i);
+            if (e.op == Op::Local) continue;
+            keys.insert({static_cast<Id>(e.op), e.a, e.b, e.c});
+            ++attempt.created;
+            attempt.substituted += origin[i] != 0;
+            attempt.inspected += origin[i] == 2;
+        }
+        attempt.distinct = keys.size();
+        total.created += attempt.created;
+        total.distinct += attempt.distinct;
+        total.substituted += attempt.substituted;
+        total.inspected += attempt.inspected;
+        if (attempt.created >= 100000) attempt.print(input_line);
+        origin.clear();
+    }
+};
+#define SCOPE_TERM_ROLE(role) ProfiledTerms::Scope profile_scope(terms, ProfiledTerms::role)
+#else
+#define SCOPE_TERM_ROLE(role) ((void)0)
+#endif
 
 enum class DeclKind { Axiom, Def, Thm, Opaque };
 enum class ReducibilityHint : uint8_t { Opaque, Regular, Abbreviation };
@@ -153,7 +221,11 @@ public:
         EqTrace first_eq, busiest_eq;
     };
     std::vector<Level> levels = {{LevelKind::Zero}};
+#ifdef SCOPECHECK_NODE_PROFILE
+    ProfiledTerms terms;
+#else
     std::vector<Expr> terms;
+#endif
     std::vector<Id> arguments;
     uint64_t pruned = 0;
     uint64_t reused = 0;
@@ -1024,12 +1096,18 @@ private:
     }
     Scratch begin_declaration(const std::vector<Id>& params) {
         set_params(params);
+#ifdef SCOPECHECK_NODE_PROFILE
+        terms.start();
+#endif
         source_terms = terms.size();
         in_declaration = true;
         fuel = work_budget;
         return scratch_sizes();
     }
     void end_declaration(Scratch saved) {
+#ifdef SCOPECHECK_NODE_PROFILE
+        terms.finish();
+#endif
         deferred_whnf_results.clear();
         deferred_binders.clear();
         current_params.clear();
@@ -1249,6 +1327,7 @@ private:
 
 public:
     Id make(Op op, Id a = 0, Id b = 0, Id c = 0) {
+        SCOPE_TERM_ROLE(Other);
         if (op == Op::App) c = terms[a].op == Op::App ? terms[a].c : a;
         Temporary* slot = nullptr;
         if (in_declaration && intern_temporary && op != Op::Local) {
@@ -1318,6 +1397,9 @@ public:
         if (terms.size() >= missing) throw Decline("expression table limit");
         auto id = static_cast<Id>(terms.size());
         terms.emplace_back(op, loose, poly, a, b, c);
+#ifdef SCOPECHECK_NODE_PROFILE
+        if (in_declaration) terms.origin.push_back(profile_scope.saved == ProfiledTerms::Substitute);
+#endif
         if (slot) *slot = {epoch, id};
         if (in_declaration) {
             if (measure_steps) ++measured_temporary_nodes;
@@ -1791,6 +1873,7 @@ private:
 
     // Used only when inserting a term that may mention syntactic binders.
     Id lift(Id id, Id cutoff, Id amount, unsigned depth) {
+        SCOPE_TERM_ROLE(Substitute);
         auto e = terms[id];
         if (amount == 0 || skips(e, cutoff)) return id;
         if (iterative_substitution && depth >= max_depth / 2)
@@ -1824,6 +1907,7 @@ private:
     }
 
     Id open(Id id, Id replacement, Id cutoff, unsigned depth) {
+        SCOPE_TERM_ROLE(Substitute);
         auto e = terms[id];
         if (skips(e, cutoff)) return id;
         if (!memoize_open || e.loose <= cutoff ||
@@ -1968,6 +2052,7 @@ private:
         return resolved(id, cutoff);
     }
     Id close(Id id, Id variable, Id cutoff, unsigned depth) {
+        SCOPE_TERM_ROLE(Other);
         if (id == variable) return make(Op::Bound, cutoff);
         auto e = terms[id];
         if (frontier_of(id) <= terms[variable].a && skips(e, cutoff)) return id;
@@ -2028,6 +2113,7 @@ private:
         return a == l.a && b == l.b ? id : level(l.kind, a, b);
     }
     Id instantiate(Id id, const std::vector<Id>& params, Id start, unsigned depth) {
+        SCOPE_TERM_ROLE(Substitute);
         if (params.empty()) return id;
         if (!specialize_universes) return instantiate_uncached(id, params, start, depth);
         if (!terms[id].polymorphic) return id;
@@ -2392,6 +2478,7 @@ private:
         return false;
     }
     Id whnf(Id id, unsigned depth, bool delta, bool hold = false) {
+        SCOPE_TERM_ROLE(Inspect);
         auto op = terms[id].op;
         if (op != Op::App && op != Op::Let && op != Op::Proj && !(delta && op == Op::Const)) return id;
         if (in_deferred_body && can_defer_term(id)) {
@@ -2550,6 +2637,7 @@ private:
 
     bool inside_timed_conversion = false;
     bool compare(Id a, Id b, unsigned depth, bool proofs, bool delta) {
+        SCOPE_TERM_ROLE(Inspect);
         if (a == b) return true;
         if (trace_eq_comparisons && profiling) return compare_with_eq_trace(a, b, depth, proofs, delta);
         if (measure_conversion_time && !inside_timed_conversion) {
@@ -3304,6 +3392,7 @@ private:
         }
     }
     void check_type(Id term, Id expected, unsigned depth) {
+        SCOPE_TERM_ROLE(Inspect);
         if (scoped_input_typing && !in_deferred_body &&
             (terms[term].op == Op::Lam || terms[term].op == Op::App)) {
             scoped_input_typing = false;
@@ -3531,6 +3620,7 @@ private:
         return checked_conversion_inference ? infer_checked_term(id, depth) : infer(id, depth);
     }
     Id infer_checked_term(Id id, unsigned depth) {
+        SCOPE_TERM_ROLE(Inspect);
         auto e = terms[id];
         if (!checked_conversion_inference || !memoize_inference || e.loose ||
             (e.op != Op::App && e.op != Op::Proj && e.op != Op::Pi && e.op != Op::Lam && e.op != Op::Let))
@@ -3583,6 +3673,7 @@ private:
         }
     }
     Id infer(Id id, unsigned depth) {
+        SCOPE_TERM_ROLE(Inspect);
         auto term = terms[id];
         if (!memoize_inference || term.loose != 0 ||
             (term.op != Op::App && term.op != Op::Proj && term.op != Op::Pi && term.op != Op::Lam))

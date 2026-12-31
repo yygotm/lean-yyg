@@ -52,6 +52,9 @@ class Export {
 public:
     void line(std::string_view bytes, bool load_only) {
         ++lines;
+#ifdef SCOPECHECK_NODE_PROFILE
+        kernel.terms.input_line = lines;
+#endif
         if (header_seen && fast_json && fast_expr(bytes)) return;
         j.parse(bytes);
         if (!header_seen) {
@@ -253,13 +256,15 @@ private:
         if (!str) record = j.field(0, "num");
         j.fields(record, {"pre", str ? "str" : "i"});
         Id parent = name_id(j.field(record, "pre"));
+        add_name(parent, str, str ? j.string(j.field(record, "str")) : j.digits(j.field(record, "i")));
+    }
+    void add_name(Id parent, bool str, std::string_view label) {
         std::string key = std::to_string(parent);
         key += str ? 's' : 'n';
-        key += str ? j.string(j.field(record, "str")) : j.digits(j.field(record, "i"));
+        key += label;
         auto [it, unused] = intern_names.try_emplace(std::move(key), static_cast<Id>(names.size()));
         names.push_back(it->second);
         if (parent == 0 && str) {
-            auto label = j.string(j.field(record, "str"));
             if (label == "outParam") kernel.out_param = it->second;
             if (label == "semiOutParam") kernel.semi_out_param = it->second;
             if (label == "optParam") kernel.opt_param = it->second;
@@ -270,7 +275,6 @@ private:
             if (label == "Quot") kernel.quot_names[0] = it->second;
         }
         if (parent == kernel.nat_name && str) {
-            auto label = j.string(j.field(record, "str"));
             if (label == "zero") kernel.nat_zero = it->second;
             if (label == "succ") kernel.nat_succ = it->second;
             if (label == "add") kernel.nat_add = it->second;
@@ -286,24 +290,22 @@ private:
             if (label == "beq") kernel.nat_beq = it->second;
             if (label == "ble") kernel.nat_ble = it->second;
         }
-        if (str && j.string(j.field(record, "str")) == "go") {
+        if (str && label == "go") {
             if (parent == kernel.nat_div) kernel.nat_div_go = it->second;
             if (parent == kernel.nat_mod_core) kernel.nat_mod_go = it->second;
         }
         if (parent == kernel.bool_name && str) {
-            auto label = j.string(j.field(record, "str"));
             if (label == "false") kernel.bool_false = it->second;
             if (label == "true") kernel.bool_true = it->second;
         }
-        if (parent == kernel.eq_name && str && j.string(j.field(record, "str")) == "refl")
+        if (parent == kernel.eq_name && str && label == "refl")
             kernel.eq_refl = it->second;
         if (parent == kernel.quot_names[0] && str) {
-            auto label = j.string(j.field(record, "str"));
             if (label == "mk") kernel.quot_names[1] = it->second;
             if (label == "lift") kernel.quot_names[2] = it->second;
             if (label == "ind") kernel.quot_names[3] = it->second;
         }
-        if (str) literal_name(parent, j.string(j.field(record, "str")), it->second);
+        if (str) literal_name(parent, label, it->second);
     }
     void literal_name(Id parent, std::string_view label, Id id) {
         using enum Kernel::LiteralName;
@@ -803,12 +805,102 @@ private:
         tail.remove_prefix(prefix.size());
         return true;
     }
-    static bool natural(std::string_view& tail, Id& out) {
+    static inline bool natural(std::string_view& tail, Id& out) {
+        // The generic reader handles longer numbers, including overflow and
+        // arbitrary precision numeric name components. Never read past a line.
+        if constexpr (std::endian::native == std::endian::little) {
+            if (tail.size() >= 8) {
+                uint64_t bytes;
+                std::memcpy(&bytes, tail.data(), sizeof(bytes));
+                // The first non-digit has its high bit set in at least one
+                // operand. Lower digit lanes cause neither carries nor borrows.
+                auto bad = (bytes | (bytes - 0x3030303030303030ull) |
+                            (bytes + 0x4646464646464646ull)) & 0x8080808080808080ull;
+                unsigned count = std::countr_zero(bad) / 8;
+                if (!count || (count > 1 && tail.front() == '0')) return false;
+                auto parts = (bytes & 0x0f0f0f0f0f0f0f0full) << (8 * (8 - count));
+                parts = (parts * 10 + (parts >> 8)) & 0x00ff00ff00ff00ffull;
+                parts = (parts * 100 + (parts >> 16)) & 0x0000ffff0000ffffull;
+                out = static_cast<Id>(parts * 10000 + (parts >> 32));
+                tail.remove_prefix(count);
+                if (count == 8 && !tail.empty() && static_cast<unsigned>(tail.front() - '0') < 10) {
+                    out = 10 * out + (tail.front() - '0');
+                    tail.remove_prefix(1);
+                }
+                // All callers require punctuation immediately after the number.
+                return true;
+            }
+        }
         if (tail.empty() || tail.front() < '0' || tail.front() > '9') return false;
-        const char* start = tail.data();
-        const auto res = std::from_chars(start, start + tail.size(), out);
-        if (res.ec != std::errc{} || (tail.front() == '0' && res.ptr != start + 1)) return false;
-        tail.remove_prefix(res.ptr - start);
+        unsigned count = 1;
+        out = tail.front() - '0';
+        while (count < tail.size() && count < 8) {
+            unsigned digit = static_cast<unsigned>(tail[count] - '0');
+            if (digit > 9) break;
+            out = 10 * out + digit;
+            ++count;
+        }
+        if (count > 1 && tail.front() == '0') return false;
+        tail.remove_prefix(count);
+        return true;
+    }
+    bool fast_binder(std::string_view tail, Op op, Id id) {
+        Id body, name, type;
+        if (!(take(tail, R"("default")") || take(tail, R"("implicit")") ||
+              take(tail, R"("instImplicit")") || take(tail, R"("strictImplicit")")) ||
+            !take(tail, R"(,"body":)") || !natural(tail, body) ||
+            !take(tail, R"(,"name":)") || !natural(tail, name) ||
+            !take(tail, R"(,"type":)") || !natural(tail, type)) return false;
+        if (op == Op::Pi) {
+            if (!take(tail, R"(},"ie":)") || !natural(tail, id) || tail != "}") return false;
+        } else if (tail != "}}") return false;
+        next(id, kernel.terms.size());
+        index(name, names.size(), "unknown name index");
+        kernel.make(op, index(type, kernel.terms.size(), "unknown expression index"),
+                    index(body, kernel.terms.size(), "unknown expression index"));
+        return true;
+    }
+    bool fast_const(std::string_view tail) {
+        // No table writes until the entire record and all references match.
+        Id name, id, count = 0;
+        std::array<Id, 8> levels;
+        if (!natural(tail, name) || !take(tail, R"(,"us":[)")) return false;
+        if (!tail.starts_with(']')) {
+            do {
+                if (count == levels.size() || !natural(tail, levels[count])) return false;
+                ++count;
+            } while (take(tail, ","));
+        }
+        if (!take(tail, R"(]},"ie":)") || !natural(tail, id) || tail != "}") return false;
+        next(id, kernel.terms.size());
+        Id canonical = names[index(name, names.size(), "unknown name index")];
+        for (Id i = 0; i < count; ++i) index(levels[i], kernel.levels.size(), "unknown level index");
+        const auto start = static_cast<Id>(kernel.arguments.size());
+        kernel.arguments.insert(kernel.arguments.end(), levels.begin(), levels.begin() + count);
+        kernel.make(Op::Const, canonical, start, count);
+        return true;
+    }
+    bool fast_name(std::string_view tail) {
+        Id id, parent;
+        std::string_view label;
+        if (!natural(tail, id)) return false;
+        bool str = take(tail, R"(,"str":{"pre":)");
+        if (str) {
+            if (!natural(tail, parent) || !take(tail, R"(,"str":")") || !tail.ends_with("\"}}")) return false;
+            label = tail.substr(0, tail.size() - 3);
+            // Escapes and non-ASCII must go through JSON decoding and UTF-8 validation.
+            for (unsigned char c : label)
+                if (c < 0x20 || c >= 0x80 || c == '\\' || c == '"') return false;
+        } else {
+            if (!take(tail, R"(,"num":{"i":)")) return false;
+            auto digits = tail;
+            Id n;
+            if (!natural(tail, n)) return false;
+            label = digits.substr(0, digits.size() - tail.size());
+            if (!take(tail, R"(,"pre":)") || !natural(tail, parent) || tail != "}}") return false;
+        }
+        next(id, names.size());
+        add_name(names[index(parent, names.size(), "unknown name index")], str, label);
         return true;
     }
     bool fast_expr(std::string_view tail) {
@@ -819,16 +911,31 @@ private:
             if (!natural(tail, b) || !take(tail, R"(,"fn":)") || !natural(tail, a) ||
                 !take(tail, R"(},"ie":)") || !natural(tail, id) || tail != "}") return false;
             next(id, kernel.terms.size());
-            kernel.make(Op::App, index(a, kernel.terms.size(), "unknown function index"),
-                        index(b, kernel.terms.size(), "unknown argument index"));
+            index(a, kernel.terms.size(), "unknown function index");
+            index(b, kernel.terms.size(), "unknown argument index");
+            if (kernel.terms.size() >= missing) throw Decline("expression table limit");
+            const auto fn = kernel.terms[a], arg = kernel.terms[b];
+            kernel.terms.emplace_back(Op::App, std::max<Id>(fn.loose, arg.loose),
+                                      fn.polymorphic || arg.polymorphic, a, b, fn.op == Op::App ? fn.c : a);
+        } else if (take(tail, R"({"forallE":{"binderInfo":)")) {
+            if (!fast_binder(tail, Op::Pi, 0)) return false;
+        } else if (take(tail, R"({"const":{"name":)")) {
+            if (!fast_const(tail)) return false;
+        } else if (take(tail, R"({"in":)")) {
+            if (!fast_name(tail)) return false;
         } else if (take(tail, R"({"bvar":)")) {
             if (!natural(tail, a) || !take(tail, R"(,"ie":)") || !natural(tail, id) || tail != "}") return false;
             next(id, kernel.terms.size());
             kernel.make(Op::Bound, a);
         } else if (take(tail, R"({"ie":)")) {
-            if (!natural(tail, id) || !take(tail, R"(,"sort":)") || !natural(tail, a) || tail != "}") return false;
-            next(id, kernel.terms.size());
-            kernel.make(Op::Sort, index(a, kernel.levels.size(), "unknown sort level"));
+            if (!natural(tail, id)) return false;
+            if (take(tail, R"(,"lam":{"binderInfo":)")) {
+                if (!fast_binder(tail, Op::Lam, id)) return false;
+            } else {
+                if (!take(tail, R"(,"sort":)") || !natural(tail, a) || tail != "}") return false;
+                next(id, kernel.terms.size());
+                kernel.make(Op::Sort, index(a, kernel.levels.size(), "unknown sort level"));
+            }
         } else {
             return false;
         }
@@ -1235,6 +1342,9 @@ int main(int argc, char* argv[]) {
         if (!input.eof() || input.bad()) { std::cerr << "read error\n"; return 3; }
         if (export_file.diagnose_line) { std::cerr << "diagnostic line was not a supported declaration\n"; return 2; }
         export_file.finish();
+#ifdef SCOPECHECK_NODE_PROFILE
+        export_file.kernel.terms.total.print(0);
+#endif
         if (export_file.kernel.measure_k_major) {
             const auto& k = export_file.kernel.k_major;
             std::cerr << "k_major calls=" << k.calls << " whnf_work=" << k.whnf_work

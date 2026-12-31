@@ -1137,6 +1137,7 @@ inline void Kernel::begin_batch_open() {
 
 inline Id Kernel::specialize_and_open(Id id, const std::vector<Id>& params, Id universe_start,
                                      std::span<const Id> values, Id cutoff, unsigned depth) {
+    SCOPE_TERM_ROLE(Substitute);
     auto item = terms[id];
     if (!item.polymorphic) return open_batch_term(id, values, cutoff, depth);
     if (item.loose <= cutoff) return instantiate(id, params, universe_start, depth);
@@ -1166,6 +1167,7 @@ inline Id Kernel::specialize_and_open_uncached(Id id, const std::vector<Id>& par
 }
 
 inline Id Kernel::open_many(Id id, std::span<const Id> values, unsigned depth) {
+    SCOPE_TERM_ROLE(Substitute);
     BatchVisitCounter measure(*this);
     if (trim_batch_open) {
         // The largest free index of the whole term bounds the substitution
@@ -1180,6 +1182,7 @@ inline Id Kernel::open_many(Id id, std::span<const Id> values, unsigned depth) {
 }
 
 inline Id Kernel::open_batch_term(Id id, std::span<const Id> values, Id cutoff, unsigned depth) {
+    SCOPE_TERM_ROLE(Substitute);
     auto e = terms[id];
     if (skips(e, cutoff)) return id;
     if (!memoize_batch_open || e.loose <= cutoff || e.op == Op::Bound)
