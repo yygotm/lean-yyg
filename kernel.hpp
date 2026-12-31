@@ -267,8 +267,6 @@ public:
     uint64_t suspended_spine_successes = 0;
     uint64_t spine_search_cutoffs = 0;
     bool soft_spine_limit = false, measure_search = false;
-    bool batch_exposed_beta = false;
-    uint64_t exposed_groups = 0, exposed_arguments = 0;
     uint64_t soft_expirations = 0, hard_unwinds = 0, no_reentry = 0;
     std::array<uint64_t, 5> reentry_work{};
     Profile::Lookups infer_events{}, specialize_events{};
@@ -497,7 +495,7 @@ private:
             if (preferred && probe()) return;
             check_default_body(declaration);
         };
-        if (batch_binders || batch_checked_application) {
+        if (batch_binders || batch_checked_application || soft_spine_limit) {
             try {
                 if (preferred) {
                     if (probe()) return;
@@ -517,13 +515,15 @@ private:
         // substitution order throughout the full search, including retries.
         struct RestoreBatch {
             Kernel& k;
-            bool binders, application;
+            bool binders, application, soft_limit;
             ~RestoreBatch() {
                 k.batch_binders = binders;
                 k.batch_checked_application = application;
+                k.soft_spine_limit = soft_limit;
             }
-        } restore_batch{*this, batch_binders, batch_checked_application};
+        } restore_batch{*this, batch_binders, batch_checked_application, soft_spine_limit};
         batch_binders = batch_checked_application = false;
+        soft_spine_limit = false;
         try {
             verify();
         } catch (const Decline&) {
@@ -2570,10 +2570,7 @@ private:
 #endif
         return false;
     }
-    // Frames are borrowed only along the function side of a nested application.
-    // A result consuming an outer argument is not a WHNF of the inner term.
-    struct OuterArgument { Id argument; OuterArgument* next; };
-    Id whnf(Id id, unsigned depth, bool delta, bool hold = false, OuterArgument* outer = nullptr) {
+    Id whnf(Id id, unsigned depth, bool delta, bool hold = false) {
         SCOPE_TERM_ROLE(Inspect);
         auto op = terms[id].op;
         if (op != Op::App && op != Op::Let && op != Op::Proj && !(delta && op == Op::Const)) return id;
@@ -2585,7 +2582,7 @@ private:
             // frame. Fuel and the checked environment remain in the same scope.
             if (depth >= 3 * max_depth / 4) throw task;
         }
-        if (!memoize_conversion) return whnf_uncached(id, depth, delta, hold, outer);
+        if (!memoize_conversion) return whnf_uncached(id, depth, delta, hold);
         Id mode = static_cast<Id>(delta) + 2u * hold;
         auto& slot = cache_slot(normal_cache, wide_normal, id * 2654435761u, mode);
         if (slot.epoch == epoch && slot.term == id && slot.mode == mode) {
@@ -2597,15 +2594,13 @@ private:
         uint64_t before = eta_cycle_cutoffs;
         uint64_t before_spine = spine_search_cutoffs;
         if (!memoize_whnf_path) {
-            Id result = whnf_uncached(id, depth, delta, hold, outer);
-            if (outer && outer->argument == missing) return result;
+            Id result = whnf_uncached(id, depth, delta, hold);
             if (before == eta_cycle_cutoffs && before_spine == spine_search_cutoffs && !spine_expired)
                 slot = {epoch, id, result, mode};
             return result;
         }
         NormalPath path{{}, 0, mode};
-        Id result = whnf_uncached(id, depth, delta, hold, outer, &path);
-        if (outer && outer->argument == missing) return result;
+        Id result = whnf_uncached(id, depth, delta, hold, &path);
         if (before == eta_cycle_cutoffs && before_spine == spine_search_cutoffs && !spine_expired) {
             for (unsigned i = 0; i < path.size; ++i) {
                 Id term = path.terms[i];
@@ -2623,24 +2618,7 @@ private:
         // such environment and cannot be put on the work list.
         return !terms[term].loose && (!frontier || (defer_scoped_whnf && frontier <= locals.size()));
     }
-    Id open_exposed_lambdas(Id body, Id argument, OuterArgument* outer, unsigned depth) {
-        std::array<Id, 24> values;
-        size_t n = 1;
-        values[0] = argument;
-        while (outer && n < values.size() && terms[body].op == Op::Lam) {
-            step(depth, Work::Beta);
-            values[n++] = outer->argument;
-            body = terms[body].b;
-            outer->argument = missing;
-            outer = outer->next;
-        }
-        ++exposed_groups;
-        exposed_arguments += n;
-        if (profiling) profiling->beta += n;
-        return open_many(body, std::span(values).first(n), depth);
-    }
-    Id whnf_uncached(Id id, unsigned depth, bool delta, bool hold, OuterArgument* outer,
-                     NormalPath* path = nullptr) {
+    Id whnf_uncached(Id id, unsigned depth, bool delta, bool hold, NormalPath* path = nullptr) {
         bool first = true;
         do {
             if (path && !first) {
@@ -2699,16 +2677,7 @@ private:
             bool hold_child = delta && hold_numeric_head && native_flags();
             if (iterative_whnf_spines && terms[e.a].op == Op::App)
                 return whnf_application_spine(id, depth, delta, hold, hold_child);
-            OuterArgument current{e.b, outer};
-            Id head = whnf(e.a, depth + 1, delta, hold_child,
-                           batch_exposed_beta && batch_beta && !in_deferred_body ? &current : nullptr);
-            if (current.argument == missing) {
-                if (outer && outer->argument == missing) return head;
-                id = head;
-                continue;
-            }
-            if (outer && terms[head].op == Op::Lam && terms[terms[head].b].op == Op::Lam)
-                return open_exposed_lambdas(terms[head].b, e.b, outer, depth + 1);
+            Id head = whnf(e.a, depth + 1, delta, hold_child);
             auto [result, reduced] = apply_normal_head(id, head, depth, delta, hold, hold_child, false);
             if (!reduced) return result;
             id = result;

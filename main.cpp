@@ -1021,7 +1021,6 @@ int main(int argc, char* argv[]) {
         }
         else if (arg == "--compare-suspended-spines") export_file.kernel.compare_suspended_spines = true;
         else if (arg == "--bounded-spine-search") export_file.kernel.bounded_spine_search = true;
-        else if (arg == "--batch-exposed-beta") export_file.kernel.batch_exposed_beta = true;
         else if (arg == "--soft-spine-limit") {
             export_file.kernel.bounded_spine_search = true;
             export_file.kernel.soft_spine_limit = true;
@@ -1282,7 +1281,7 @@ int main(int argc, char* argv[]) {
                          "[--fused-open-cache] [--trim-batch-open] "
                          "[--batch-infer-application] [--batch-binders] [--batch-checked-application] [--no-intern-temporary] "
                          "[--early-proof-comparison] [--early-typed-proofs] [--erase-annotations] "
-                         "[--soft-spine-limit] [--search-stats] [--batch-exposed-beta] "
+                         "[--soft-spine-limit] [--search-stats] "
                          "[--no-share-universes] [--line-reader] [--diagnose-line=N] "
                          "[--diagnose-proof-types] [--diagnose-proof-fields] [--diagnose-early-proofs] "
                          "[--diagnose-early-typed-proofs] [--diagnose-spine-closures] [--diagnose-bounded-spines] "
@@ -1415,7 +1414,6 @@ int main(int argc, char* argv[]) {
             };
             report("infer_table", k.infer_events);
             report("universe_table", k.specialize_events);
-            std::cerr << "exposed_groups=" << k.exposed_groups << " arguments=" << k.exposed_arguments << '\n';
         }
         if (export_file.kernel.measure_open_lengths) {
             const auto& k = export_file.kernel;
