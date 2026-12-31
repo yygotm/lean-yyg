@@ -23,11 +23,44 @@ python3 verify_literal_conflicts.py ./scopecheck-arena "$LEANCHECKER" "$CORPUS/b
 
 ## 性能の比較
 
+### 全体の命令参照数と競争力
+
+固定Mathlib全体（SHA-256先頭 `69b9d2463f562f5a`）で、査読者が2027/1/1 04:36–06:46 JSTに計測した旧版 `9a3b249` の固定PGO版は **2,180,878,852,811 Ir**。Callgrind 3.26.0 の `full-combined.cg` と終了ログで、全820,355宣言の受理、終了値0、集計値を確認した。バイナリのSHA-256は `d713adce7608f704df67526ac5dceb9e5908590291f6b284fd3334c21bda5424`。60億で割った参考値は363.48秒。CallgrindのIrとArenaのハードウェア命令数は異なる指標であり、公式タイム・順位は未取得。
+
+| 固定デプロイ `cb9adefe` の比較先 | 公式Mathlib命令数 | 旧版のIrを左の数値で割った目安 |
+|---|---:|---:|
+| [1位 leaner](https://arena.lean-lang.org/run/leaner/mathlib/) | 33,442,591,389 | 65.2倍 |
+| [3位 lean-meat](https://arena.lean-lang.org/run/lean-meat/mathlib/) | 66,634,459,248 | 32.7倍 |
+| [10位 lean-jl](https://arena.lean-lang.org/run/lean-jl/mathlib/) | 178,722,678,921 | 12.2倍 |
+
+呼び出し木から通常宣言の処理だけを引いた残りは約599億Irで、帰納型の検査も含む。通常宣言・帰納型・商型の3つの処理をすべて引いた残りは54,525,077,615 Ir。入力の読み取り、式の登録、起動・終了などを含み、この部分だけでも首位の総命令数を数値上は上回る。検査カーネルと並行して入力処理も削減する必要がある。後続版の部分測定から全体のIrへの外挿は行っていない。
+
+### CPU時間とメモリ
+
 `a78b199` の固定PGO版（SHA-256 `3e0fb4a2e95e480e59380b2c81fa81a976c678da72d9a929c1ae8bcacce43b38`）は固定Mathlib全118,667,316行・820,355宣言を受理。Linux CPU 14、15 GiB枠でCPU 308.00秒、壁時計308.04秒、最大RSS 2,512,400 KiB。最終統計のうち時間を除く43項目は `9b85914` と一致した。各1回、コアと同時負荷が異なるため、速度への影響は未確定。実行中は別コアで旧版のCallgrind計測と他の入力の検査が並行した。
 
 2027/1/1 06:01 JSTに一括代入の結果を再利用し作業量チェックを統合した固定版 `9b85914` で、固定Mathlibの全118,667,316行・820,355宣言を受理した。`7568076` と比べ、固定5入力のCallgrind命令参照数（Ir）の合計は7.07%減った。全体のCPU時間は271.57秒（1回）。全体の命令数削減率と公式Arena順位は未確認。
 
-同じ入力・ホスト・単一コア・15 GiB枠で別に計測したlean-meatは69.98 CPU秒だった。今回の固定版はその約3.88倍。全体のCPU時間は同じ設定でも大きく変動するため、採否は5入力のIrと判定の維持を基準にした。
+同じ入力・ホスト・単一コア・15 GiB枠で別に計測したlean-meatは69.98 CPU秒だった。`9b85914` がlean-meatの約3.88倍を要したのはローカルCPU時間での比較。全体のCPU時間は同じ設定でも大きく変動するため、同版の採否は5入力のIrと判定の維持を基準にした。
+
+### 通常の宣言を含む比較入力
+
+査読者が `a72684b` のPGOなし・`-O3` で採取した通常宣言812,809件の計測記録を再集計した。合計331.99 CPU秒のうち上位10件が9.08%、100件が16.23%、1,000件が24.20%、1万件が43.48%、10万件が79.08%。高負荷な宣言への偏りを緩和するため、比較用の5入力に次の1入力を追加した。
+
+CPU時間上位1万件を除き、残りを時間・名前ID・検査順の降順に並べ、Pythonの `random.Random(20270101).sample` で80件を抽出した。ドットで区切った各要素が識別子で、先頭がアンダースコアでない名前から抽出順に8件を選んだ。依存先はこの制限を受けない。時間計測によって抽出結果が変わるため、比較には以下の8件を固定する。全宣言の平均を推定する標本としては使わない。
+
+固定Mathlib `59eeb892`、Lean 4.38.0-rc1、lean4export 3.2.0 の環境で実行する。
+
+```sh
+LEAN_NUM_THREADS=1 lake env leanexport Mathlib -- \
+  Dynamics.coverEntropy_restrict_subset Int.ceil_int Set.mem_antidiagonal \
+  Lean.Elab.WF.GuessLex.RecCallWithContext.caller \
+  IsDedekindDomain.isLocalizationSInteger CategoryTheory.Subfunctor.lift_ι_assoc \
+  MeasureTheory.setIntegral_measure_zero CategoryTheory.RepresentablyFlat.recOn > sample.ndjson
+sha256sum sample.ndjson
+```
+
+SHA-256 `a0f30629f1f3495cc2da00ee36fa80ff283d07e14bc4eddb77e03b2406f3da4f`、4,199,896行、37,716宣言。固定LeanとScopecheckの両方が受理した。
 
 ## 実装
 
