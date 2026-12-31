@@ -10,10 +10,11 @@ input=$1
 checker=${SCOPECHECK_BINARY:-"$(dirname -- "$0")/scopecheck"}
 exec "$checker" --legacy-inductives --retry-iterative-declaration \
     --wide-caches --wide-cache-bits=20 --cache-failed-equalities --work-budget=8000000 \
+    --infer-cache-bits=16 --universe-cache-bits=16 \
     --gmp-nat --native-nat-division --retry-binary-inputs --retry-held-arithmetic \
     --retry-iterative-typing --proof-retry-work=16000000 --checked-conversion-inference \
     --project-before-beta --cache-eta-context-failures --early-proof-comparison \
-    --spine-work=4096 --share-comparison-binders --bidirectional-binders \
+    --spine-work=4096 --soft-spine-limit --share-comparison-binders --bidirectional-binders \
     --batch-infer-application --batch-open-after=64 --batch-binders --batch-checked-application \
     --proof-aware-k --retry-extended-lazy-delta --guard-level-cases \
     --prefer-proof-conversion --prioritize-retries --close-cache --scoped-retry-work=24000000 \
