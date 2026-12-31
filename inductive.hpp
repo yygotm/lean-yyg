@@ -861,11 +861,19 @@ inline Id Kernel::reduce_beta_group(Id expression, unsigned depth, bool delta) {
         ++consumed;
     }
     if (profiling) profiling->beta += consumed;
+    auto spine_arguments = std::span(arguments_reversed).first(count);
     if (definition) {
         delta_event(term);
+        if (fused_beta_substitution && terms[body].polymorphic && terms[body].loose != 0) {
+            begin_batch_open();
+            Id result = specialize_and_open(body, definition->params, term.b, spine_arguments.first(consumed),
+                                            0, depth + 1);
+            for (Id argument : spine_arguments.subspan(consumed)) result = apply(result, argument);
+            ++simultaneous_beta;
+            return result;
+        }
         body = instantiate(body, definition->params, term.b, depth + 1);
     }
-    auto spine_arguments = std::span(arguments_reversed).first(count);
     Id result = missing;
     if (beta_closures) {
         result = reduce_beta_closure(body, spine_arguments.first(consumed), spine_arguments.subspan(consumed), depth);
@@ -940,6 +948,34 @@ inline Id Kernel::reduce_beta_closure(Id body, std::span<const Id> applied, std:
     }
 }
 
+inline void Kernel::begin_batch_open() {
+    if (++batch_open_stamp == 0) {
+        batch_open_cache.fill({});
+        batch_open_stamp = 1;
+    }
+}
+
+inline Id Kernel::specialize_and_open(Id id, const std::vector<Id>& params, Id universe_start,
+                                     std::span<const Id> values, Id cutoff, unsigned depth) {
+    auto item = terms[id];
+    if (!item.polymorphic) return open_batch_term(id, values, cutoff, depth);
+    if (item.loose <= cutoff) return instantiate(id, params, universe_start, depth);
+    step(depth, Work::BatchSubstitute);
+    auto visit = [&](Id term, Id next_cutoff) {
+        return specialize_and_open(term, params, universe_start, values, next_cutoff, depth + 1);
+    };
+    // Only components of the definition receive its universe arguments.
+    // The caller's substituted terms are opened and lifted in their own scope.
+    switch (item.op) {
+    case Op::App: return rebuild(id, visit(item.a, cutoff), visit(item.b, cutoff));
+    case Op::Pi: case Op::Lam: return rebuild(id, visit(item.a, cutoff), visit(item.b, cutoff + 1));
+    case Op::Let:
+        return rebuild(id, visit(item.a, cutoff), visit(item.b, cutoff), visit(item.c, cutoff + 1));
+    case Op::Proj: return rebuild(id, item.a, item.b, visit(item.c, cutoff));
+    default: throw Decline("unexpected polymorphic term in fused beta substitution");
+    }
+}
+
 inline Id Kernel::open_many(Id id, std::span<const Id> values, unsigned depth) {
     if (trim_batch_open) {
         // The largest free index of the whole term bounds the substitution
@@ -949,10 +985,7 @@ inline Id Kernel::open_many(Id id, std::span<const Id> values, unsigned depth) {
         values = values.last(std::min<size_t>(extent, values.size()));
         if (values.size() == 1) return open(id, values.front(), 0, depth);
     }
-    if (++batch_open_stamp == 0) {
-        batch_open_cache.fill({});
-        batch_open_stamp = 1;
-    }
+    begin_batch_open();
     return open_batch_term(id, values, 0, depth);
 }
 

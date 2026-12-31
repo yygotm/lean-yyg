@@ -523,6 +523,29 @@ Callgrind 3.26.0の利用者領域での実行を確認した。固定Mathlib先
 
 2026/12/31 19:38に、固定Mathlib全体を検査している `scopecheck-proof-eta-tracked` が `glueDataObjMap_ι` を越え、74,000,000行・458,095宣言を受理した。この全体実行は証明比較の優先試行を追加する前の構成。ログは `profile/stage-mathlib-proof-eta-tracked.log`。
 
+### 19:44 の空き物理コアでの外部比較
+
+固定Mathlib先頭8,441,206行をCPU 8で1実装ずつ交互に各3回測定し、全試行で受理した。二つのScopecheck構成は同じバイナリ。表は読み込みから受理までのタイマーのみで測った中央値。メモリ列は待機プロセスも含む実行枠の `memory.peak` で、プロセス単体の最大RSSも併記した。全試行でメモリ制限イベントは0件。ログは `profile/bench-cpu8-prefix-8441206.tsv`。
+
+| チェッカー | CPU秒 | 壁時計秒 | 最大RSS（KiB） | 実行枠メモリピーク（バイト） |
+|---|---:|---:|---:|---:|
+| Scopecheck 従来 | 51.11 | 51.12 | 396,516 | 405,811,200 |
+| Scopecheck 証明比較優先 | 22.57 | 22.57 | 261,428 | 267,038,720 |
+| 固定Lean | 47.25 | 47.26 | 1,077,760 | 969,334,784 |
+| lean-meat | 4.24 | 4.24 | 2,008,660 | 2,059,812,864 |
+
+ScopecheckのCPU時間は同じバイナリの従来設定から55.84%減った。改善後のCPU時間は同じ接頭辞でlean-meatの5.32倍。
+
+### 19:47 の束縛を閉じる処理
+
+証明型を再試行する構成は全体の75,800,411行まで受理し、75,800,412行目の `Algebra.Smooth.exists_subalgebra_fg` で作業量上限に達した。ユーザーCPU 1,081.05秒、壁時計2,591.94秒、最大RSS 2,505,860 KiB。依存閉包1,906,669行（SHA-256 `d42d7dc8de6ebd8ce21a85805d052ebff4a097032a2db96c92419495a2983e29`）を固定Leanは受理した。ログは `profile/stage-mathlib-proof-eta-tracked.log` と `profile/reference-smooth-exists-subalgebra-fg.log`。
+
+同じ宣言内で、対象の式・捕捉する局所変数・束縛の深さ・宣言世代が一致する場合に、束縛を閉じた結果を再利用する `--close-cache` を追加した。同一依存閉包の再プレイで、一括βの閉じる作業は14,899,657 workから4,521、逐次βは15,271,124から4,523になり、両方とも保留から受理に変わった。通常検査でも受理し、公式小規模493件は既存判定を全件維持した。正例232件受理・26件保留、反例154件拒否・81件保留。誤判定・時間切れは0件。ログは `profile/replay-smooth-preserved-close-{base,close}.log`、`profile/smooth-exists-subalgebra-fg-close-run.log` と `profile/corpus-close-cache-filewise.json`。全体検査を証明比較優先と `--close-cache` を有効にして再開した。
+
+全体再検査のバイナリSHA-256は `b09fc6532607ecbbf984a20f17610e61a4428e7d9548892b9b2a8efa6e7651f0`。ログは `profile/stage-mathlib-close-cache.log`。
+
+`--fused-beta-substitution` は、定義本体の宇宙引数の具体化と、β簡約で束縛を開く置換を同じ走査で処理する試作。型や局所変数の文脈を変えた反例を含む独立50件の判定は基準と一致した。固定Mathlib先頭2,325,731行の各3回のCPU中央値は4.61秒から4.56秒。一時項の再利用数は21,788,611から21,416,021。ログは `profile/bench-fused-substitution-prefix-2325731.tsv` と `profile/fused-substitution-probes.tsv`。
+
 ### 同一ArenaデプロイでのMathlib全体
 
 公式結果を2026/12/31 17:43 JST公開の revision `cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8` から取得した。命令数のGは10億、Tは1兆。Arenaの順位表は60億命令あたり1仮想秒で表示する。Scopecheck接頭辞のローカル計測値との倍率は算出していない。[公式順位表と計測方式](https://arena.lean-lang.org/)

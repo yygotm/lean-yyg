@@ -93,7 +93,7 @@ public:
                                Universe, UniverseCompare, Count };
     static constexpr std::array work_names{"other", "whnf", "beta", "open", "close", "lift", "batch_substitute",
                                           "iota", "infer", "defeq", "universe", "universe_compare"};
-    enum class Cache : size_t { Open, Specialization, Whnf, Defeq, Infer, BatchOpen, Temporary, Count };
+    enum class Cache : size_t { Open, Specialization, Whnf, Defeq, Infer, BatchOpen, Temporary, Close, Count };
     struct Profile {
         struct Lookups { uint64_t hit = 0, cold = 0, collision = 0; };
         std::array<uint64_t, static_cast<size_t>(Work::Count)> work{};
@@ -143,6 +143,7 @@ public:
     uint64_t reused = 0;
     uint64_t reused_closed_input_types = 0;
     uint64_t reused_open = 0;
+    uint64_t reused_close = 0;
     uint64_t reused_universes = 0;
     uint64_t reused_conversion = 0;
     uint64_t native_nat_steps = 0;
@@ -173,6 +174,7 @@ public:
     bool memoize_inference = true;
     bool remember_closed_input_types = false;
     bool memoize_open = true;
+    bool memoize_close = false;
     bool specialize_universes = true;
     bool memoize_conversion = true;
     bool memoize_whnf_path = false;
@@ -247,6 +249,7 @@ public:
     bool batch_beta = true;
     bool retry_beta = true;
     bool beta_closures = false;
+    bool fused_beta_substitution = false;
     bool memoize_batch_open = false;
     bool trim_batch_open = false;
     bool intern_temporary = true;
@@ -706,6 +709,7 @@ private:
         if (++epoch == 0) {
             inference_cache.fill({});
             open_cache.fill({});
+            std::fill(close_cache.begin(), close_cache.end(), Opened{});
             universe_cache.fill({});
             normal_cache.fill({});
             equality_cache.fill({});
@@ -1060,6 +1064,7 @@ private:
     std::array<Inferred, 4096> checked_inference_cache{};
     struct Opened { Id epoch, term, replacement, cutoff, result; };
     std::array<Opened, 4096> open_cache{};
+    std::vector<Opened> close_cache;
     struct Specialized { const Id* params; Id epoch, term, start, result; };
     std::array<Specialized, 4096> universe_cache{};
     struct Normal { Id epoch, term, result, mode; };
@@ -1164,6 +1169,9 @@ private:
     Id open_batch_uncached(Id id, std::span<const Id> values, Id cutoff, unsigned depth);
     Id reduce_beta_group(Id expression, unsigned depth, bool delta);
     Id reduce_beta_closure(Id body, std::span<const Id> applied, std::span<const Id> trailing, unsigned depth);
+    void begin_batch_open();
+    Id specialize_and_open(Id id, const std::vector<Id>& params, Id universe_start, std::span<const Id> values,
+                           Id cutoff, unsigned depth);
     bool eta_structure(Id a, Id b, Id type, unsigned depth);
     void check_inductive_once(std::vector<Inductive> groups, std::vector<AuxiliaryRecursor> auxiliaries);
     Id reduce_quotient(Id fn, Id arg, unsigned depth, bool delta);
@@ -1504,6 +1512,24 @@ private:
         if (id == variable) return make(Op::Bound, cutoff);
         auto e = terms[id];
         if (frontier_of(id) <= terms[variable].a && skips(e, cutoff)) return id;
+        if (!memoize_close || !in_declaration ||
+            (e.op != Op::App && e.op != Op::Lam && e.op != Op::Pi && e.op != Op::Let && e.op != Op::Proj))
+            return close_uncached(id, variable, cutoff, depth);
+        if (close_cache.empty()) close_cache.resize(1u << 16);
+        Id key = (id * 2654435761u) ^ (variable * 2246822519u) ^ (cutoff * 3266489917u);
+        auto& slot = close_cache[key >> 16];
+        if (slot.epoch == epoch && slot.term == id && slot.replacement == variable && slot.cutoff == cutoff) {
+            ++reused_close;
+            cache_event(Cache::Close, true, true);
+            return slot.result;
+        }
+        cache_event(Cache::Close, false, slot.epoch == epoch);
+        Id result = close_uncached(id, variable, cutoff, depth);
+        slot = {epoch, id, variable, cutoff, result};
+        return result;
+    }
+    Id close_uncached(Id id, Id variable, Id cutoff, unsigned depth) {
+        auto e = terms[id];
         step(depth, Work::Close);
         switch (e.op) {
         case Op::Bound: return e.a < cutoff ? id : make(Op::Bound, e.a + 1);

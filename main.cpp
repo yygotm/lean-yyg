@@ -120,6 +120,7 @@ public:
     bool diagnose_iterative_binders = false;
     bool diagnose_iterative_open = false;
     bool diagnose_resume_deep_comparisons = false;
+    bool diagnose_close_cache = false;
     bool diagnose_long_nat_chains = false;
     bool diagnose_lazy_nat_successor = false;
     bool diagnose_deferred_whnf = false;
@@ -447,6 +448,7 @@ private:
         kernel.iterative_binders |= diagnose_iterative_binders;
         kernel.iterative_open |= diagnose_iterative_open;
         kernel.resume_deep_comparisons |= diagnose_resume_deep_comparisons;
+        kernel.memoize_close |= diagnose_close_cache;
         kernel.long_nat_chains |= diagnose_long_nat_chains;
         kernel.lazy_nat_successor |= diagnose_lazy_nat_successor;
         kernel.defer_closed_whnf |= diagnose_deferred_whnf;
@@ -471,7 +473,7 @@ private:
             return result;
         };
         constexpr auto& work = Kernel::work_names;
-        constexpr std::array cache{"open", "specialization", "whnf", "defeq", "infer", "batch_open", "temporary"};
+        constexpr std::array cache{"open", "specialization", "whnf", "defeq", "infer", "batch_open", "temporary", "close"};
         std::cout << "diagnostic_only line=" << lines << " declaration=" << std::quoted(display(name)) << '\n';
         if (diagnose_conversion_matrix) {
             struct Trial {
@@ -789,6 +791,7 @@ int main(int argc, char* argv[]) {
         else if (arg == "--uncached") export_file.kernel.memoize_inference = false;
         else if (arg == "--remember-closed-input-types") export_file.kernel.remember_closed_input_types = true;
         else if (arg == "--no-open-cache") export_file.kernel.memoize_open = false;
+        else if (arg == "--close-cache") export_file.kernel.memoize_close = true;
         else if (arg == "--no-universe-cache") export_file.kernel.specialize_universes = false;
         else if (arg == "--no-conversion-cache") export_file.kernel.memoize_conversion = false;
         else if (arg == "--whnf-path-cache") export_file.kernel.memoize_whnf_path = true;
@@ -891,6 +894,7 @@ int main(int argc, char* argv[]) {
         else if (arg == "--diagnose-iterative-binders") export_file.diagnose_iterative_binders = true;
         else if (arg == "--diagnose-iterative-open") export_file.diagnose_iterative_open = true;
         else if (arg == "--diagnose-resume-deep-comparisons") export_file.diagnose_resume_deep_comparisons = true;
+        else if (arg == "--diagnose-close-cache") export_file.diagnose_close_cache = true;
         else if (arg == "--diagnose-long-nat-chains") export_file.diagnose_long_nat_chains = true;
         else if (arg == "--diagnose-lazy-nat-successor") export_file.diagnose_lazy_nat_successor = true;
         else if (arg == "--diagnose-deferred-whnf") export_file.diagnose_deferred_whnf = true;
@@ -925,6 +929,7 @@ int main(int argc, char* argv[]) {
         else if (arg == "--sequential-iota") export_file.kernel.batch_iota = false;
         else if (arg == "--sequential-beta") export_file.kernel.batch_beta = false;
         else if (arg == "--beta-closures") export_file.kernel.beta_closures = true;
+        else if (arg == "--fused-beta-substitution") export_file.kernel.fused_beta_substitution = true;
         else if (arg == "--no-beta-retry") export_file.kernel.retry_beta = false;
         else if (arg == "--batch-open-cache") export_file.kernel.memoize_batch_open = true;
         else if (arg == "--trim-batch-open") export_file.kernel.trim_batch_open = true;
@@ -951,6 +956,7 @@ int main(int argc, char* argv[]) {
             std::cerr << "usage: scopecheck [--load-only] [--stats] [--progress-every=N] [--phase-times] "
                          "[--check-attempts] [--phase-checkpoint=N] [--generic-json] [--full-walk] "
                          "[--uncached] [--remember-closed-input-types] [--no-open-cache] [--no-universe-cache] "
+                         "[--close-cache] [--diagnose-close-cache] "
                          "[--no-conversion-cache] [--whnf-path-cache] "
                          "[--no-native-nat] [--native-big-nat] [--gmp-nat] [--native-nat-division] "
                          "[--retry-binary-inputs] [--retry-held-arithmetic] [--retry-iterative-typing] [--no-hold-numeric-head] "
@@ -971,7 +977,7 @@ int main(int argc, char* argv[]) {
                          "[--no-wide-retry] [--recursive-proof-types] [--eta-proof-fields] [--recheck-eta-field-types] "
                          "[--prefer-proof-conversion] "
                          "[--no-eta-proof-field-retry] [--no-recursive-proof-retry] "
-                         "[--sequential-iota] [--sequential-beta] [--beta-closures] [--no-beta-retry] "
+                         "[--sequential-iota] [--sequential-beta] [--beta-closures] [--fused-beta-substitution] [--no-beta-retry] "
                          "[--batch-open-cache] [--trim-batch-open] [--no-intern-temporary] "
                          "[--early-proof-comparison] [--early-typed-proofs] [--erase-annotations] "
                          "[--no-share-universes] [--line-reader] [--diagnose-line=N] "
@@ -1051,6 +1057,7 @@ int main(int argc, char* argv[]) {
                       << " reused=" << export_file.kernel.reused
                       << " reused_closed_input_types=" << export_file.kernel.reused_closed_input_types
                       << " reused_open=" << export_file.kernel.reused_open
+                      << " reused_close=" << export_file.kernel.reused_close
                       << " reused_universes=" << export_file.kernel.reused_universes
                       << " reused_conversion=" << export_file.kernel.reused_conversion
                       << " native_nat_steps=" << export_file.kernel.native_nat_steps
