@@ -3,7 +3,29 @@
 Lean 4 の NDJSON エクスポートを検査する、独立した C++20 チェッカーの試作。公開の Lean 仕様と Arena の入出力契約を参照して実装した。
 [Lean エクスポート形式](https://lean-lang.org/doc/reference/latest/External-Kernels/) · [Arena 提出仕様](https://github.com/leanprover/lean-kernel-arena#contributing-checkers)
 
-2027/1/1 06:01 JSTに一括代入の結果を再利用し作業量チェックを統合した固定版で、固定Mathlibの全118,667,316行・820,355宣言を受理した。`7568076` と比べ、固定5入力のCallgrind命令参照数（Ir）の合計は7.07%減った。全体のCPU時間は271.57秒（1回）。全体の命令数削減率と公式Arena順位は未確認。
+## 採点対象の検査状況
+
+[`a78b199` の入力別の判定と停止理由](COVERAGE.md) に、小規模493件のうち `9b85914` が保留した93件と、セット外の正例10件を掲載した。判定基準を公式デプロイ `cb9adefe` に固定した。
+
+2027/1/1のローカル検査では、採点対象503件のうち417件が期待判定に一致、85件が保留、1件が未実行。誤受理・誤拒否は各0件。ReachabilityとConLecheは作業量上限に達し、Navier–Stokes/Eulerは固定版の入力生成が未完了。公式順位は未取得。
+
+`Nat` や `String` の宣言にリテラルの必須条件と矛盾する点がある場合、そのリテラルの型検査で拒否する。自然数では通常の定義や公理、宇宙・パラメータ・添字、コンストラクタの数・順序・名前・フィールド数などを調べる。文字列では空の型やフィールドのない単一コンストラクタを検出する。必要な署名を確認できないだけの場合は保留を維持する。
+
+小規模493件で、正例244件受理・14件保留、反例166件拒否・69件保留。正判定は400件から410件に増えた。変更のあった10件はすべて [非標準のPreludeを含む反例](https://github.com/leanprover/lean-kernel-arena/tree/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/tests/bad-prelude)。[公式Leanチェッカーはこの群を実行しない](https://github.com/leanprover/lean-kernel-arena/blob/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/README.md#bad-prelude-tests)。Lean 4.38.0-rc1 の `leanchecker --from-export` を直接実行すると、9件が受理され、`nat-univ-poly-lit` だけが拒否された。10件の期待判定にはArenaのテスト定義を用いた。
+
+次の検査は、各反例からリテラルを使う宣言を除いた20例（リテラル自体を残す場合と除く場合）と、コンストラクタ名を正した1例を作る。21例ともScopecheckと固定Leanが受理した。
+
+```sh
+python3 verify_literal_conflicts.py ./scopecheck-arena "$LEANCHECKER" "$CORPUS/bad/bad-prelude"
+```
+
+診断版と固定版の両方で10件の拒否・21件の受理を確認した。`verify_arena_build.py` でも固定オプションとの矛盾20件を検出し、PGO学習にも用いた独自プローブ51件の判定が一致した（受理26、拒否7、保留18）。ログは `profile/coverage-thirteen/`。
+
+## 性能の比較
+
+`a78b199` の固定PGO版（SHA-256 `3e0fb4a2e95e480e59380b2c81fa81a976c678da72d9a929c1ae8bcacce43b38`）は固定Mathlib全118,667,316行・820,355宣言を受理。Linux CPU 14、15 GiB枠でCPU 308.00秒、壁時計308.04秒、最大RSS 2,512,400 KiB。最終統計のうち時間を除く43項目は `9b85914` と一致した。各1回、コアと同時負荷が異なるため、速度への影響は未確定。実行中は別コアで旧版のCallgrind計測と他の入力の検査が並行した。
+
+2027/1/1 06:01 JSTに一括代入の結果を再利用し作業量チェックを統合した固定版 `9b85914` で、固定Mathlibの全118,667,316行・820,355宣言を受理した。`7568076` と比べ、固定5入力のCallgrind命令参照数（Ir）の合計は7.07%減った。全体のCPU時間は271.57秒（1回）。全体の命令数削減率と公式Arena順位は未確認。
 
 同じ入力・ホスト・単一コア・15 GiB枠で別に計測したlean-meatは69.98 CPU秒だった。今回の固定版はその約3.88倍。全体のCPU時間は同じ設定でも大きく変動するため、採否は5入力のIrと判定の維持を基準にした。
 
@@ -65,7 +87,7 @@ python3 verify_arena_build.py ./scopecheck ./scopecheck-arena "$PROBES" "$REPORT
 
 Arena向けの起動方法は `sh run-arena.sh "$IN"`。通常の宣言では一括代入を先に試し、不成功ならその宣言を従来の代入順で検査する。さらに `--retry-iterative-declaration` により、通常の検査が保留になった場合は、その宣言だけを適用と代入の反復処理で再検査する。検査済み環境は保持し、一時項とキャッシュの世代は各試行で切り替える。帰納型のブロックには既存の専用処理を使う。入力全体を読み直すシェルの再起動処理は廃止した。`SCOPECHECK_BINARY` には別の場所に置いたGMP対応バイナリを指定できる。
 
-この起動経路を公式小規模493件で検証し、正例244件受理・14件保留、反例156件拒否・79件保留、誤判定・エラー・時間切れ0件だった。全体再起動版とファイル単位の判定が一致した。正例 `folded-constant-first`、`folded-constant-last`、`unroll-versus-evaluate` は各1回の宣言再試行で受理し、反例 `bvar-index-overflow` は拒否した。最後の反例は固定Leanも拒否した。ログは `profile/arena-entrypoint/corpus.json` と `profile/k-major-profile/corpus.json`。
+宣言単位の再試行を導入した時点の公式小規模493件では、正例244件受理・14件保留、反例156件拒否・79件保留、誤判定・エラー・時間切れ0件だった。全体再起動版とファイル単位の判定が一致した。正例 `folded-constant-first`、`folded-constant-last`、`unroll-versus-evaluate` は各1回の宣言再試行で受理し、反例 `bvar-index-overflow` は拒否した。最後の反例は固定Leanも拒否した。ログは `profile/arena-entrypoint/corpus.json` と `profile/k-major-profile/corpus.json`。
 
 固定ConLecheでは同じGMPバイナリ、Linux CPU 10、15 GiB枠、各1回の比較で両方式とも3,798,263行目の `ConLeche.Frontend.scanBinderInfo_agrees` で作業量上限に達した。全体再起動版から宣言再試行版へ変更すると、保留までのCPU時間は173.13秒から121.72秒（29.7%減）、壁時計は173.15秒から121.73秒、最大RSSは406,880 KiBから406,808 KiBになった。ConLecheの全体受理は未達。ログは `profile/k-major-profile/conleche-{old,local}.*`。
 
