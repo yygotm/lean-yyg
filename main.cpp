@@ -1021,6 +1021,7 @@ int main(int argc, char* argv[]) {
         }
         else if (arg == "--compare-suspended-spines") export_file.kernel.compare_suspended_spines = true;
         else if (arg == "--bounded-spine-search") export_file.kernel.bounded_spine_search = true;
+        else if (arg == "--stop-expired-whnf") export_file.kernel.stop_expired_whnf = true;
         else if (arg == "--soft-spine-limit") {
             export_file.kernel.bounded_spine_search = true;
             export_file.kernel.soft_spine_limit = true;
@@ -1156,7 +1157,8 @@ int main(int argc, char* argv[]) {
             }
             export_file.kernel.wide_cache_bits = bits;
         }
-        else if (arg.starts_with("--spine-work=") || arg.starts_with("--work-budget=") || arg.starts_with("--diagnose-work=") ||
+        else if (arg.starts_with("--spine-grace=") || arg.starts_with("--spine-work=") ||
+                 arg.starts_with("--work-budget=") || arg.starts_with("--diagnose-work=") ||
                  arg.starts_with("--proof-retry-work=") || arg.starts_with("--scoped-retry-work=")) {
             auto value = arg.substr(arg.find('=') + 1);
             unsigned budget = 0;
@@ -1166,6 +1168,13 @@ int main(int argc, char* argv[]) {
                 return 3;
             }
             if (arg.starts_with("--diagnose-work=")) export_file.diagnose_work = budget;
+            else if (arg.starts_with("--spine-grace=")) {
+                if (budget > 4096) {
+                    std::cerr << "expected spine grace in [1, 4096]\n";
+                    return 3;
+                }
+                export_file.kernel.spine_grace = budget;
+            }
             else if (arg.starts_with("--spine-work=")) {
                 export_file.kernel.spine_work = budget;
                 export_file.kernel.bounded_spine_search = true;
@@ -1281,7 +1290,7 @@ int main(int argc, char* argv[]) {
                          "[--fused-open-cache] [--trim-batch-open] "
                          "[--batch-infer-application] [--batch-binders] [--batch-checked-application] [--no-intern-temporary] "
                          "[--early-proof-comparison] [--early-typed-proofs] [--erase-annotations] "
-                         "[--soft-spine-limit] [--search-stats] "
+                         "[--soft-spine-limit] [--stop-expired-whnf] [--spine-grace=N] [--search-stats] "
                          "[--no-share-universes] [--line-reader] [--diagnose-line=N] "
                          "[--diagnose-proof-types] [--diagnose-proof-fields] [--diagnose-early-proofs] "
                          "[--diagnose-early-typed-proofs] [--diagnose-spine-closures] [--diagnose-bounded-spines] "
@@ -1406,6 +1415,7 @@ int main(int argc, char* argv[]) {
         if (export_file.kernel.measure_search) {
             const auto& k = export_file.kernel;
             std::cerr << "search soft=" << k.soft_expirations << " throws=" << k.hard_unwinds
+                      << " stopped_whnf=" << k.stopped_whnf
                       << " no_reentry=" << k.no_reentry << " reentry_le_8_64_512_2048_4096=";
             for (auto n : k.reentry_work) std::cerr << n << ' ';
             std::cerr << "let_open=" << k.let_open_work << " beta_open=" << k.beta_open_work << '\n';

@@ -737,6 +737,7 @@ inline Id Kernel::project_type(Expr projection, unsigned depth, bool checked) {
         bool proof = !s.legacy_always_data && level_equal(known_type_sort(reduced_type, depth + 1), 0);
         auto field = [&](Id telescope) {
             auto binder = terms[whnf(telescope, depth + 1, true)];
+            if (cancel_whnf) throw SpineSearchLimit{};
             Json::require(binder.op == Op::Pi, "projection field telescope ended early");
             return binder;
         };
@@ -772,6 +773,7 @@ inline Id Kernel::structure_telescope(Id head, Id structure, const Structure& s,
     }
     auto family = terms[head];
     size_t indices = s.legacy_indices == missing ? 0 : s.legacy_indices;
+    if (cancel_whnf) throw SpineSearchLimit{};
     Json::require(family.op == Op::Const && family.a == structure && params.size() == s.parameters + indices,
                   "projection structure type mismatch");
     constant(family);
@@ -779,6 +781,7 @@ inline Id Kernel::structure_telescope(Id head, Id structure, const Structure& s,
     Id type = instantiate(ctor.type, ctor.params, family.b, depth + 1);
     for (size_t i = 0; i < s.parameters; ++i) {
         auto binder = terms[s.legacy_indices == missing ? type : whnf(type, depth + 1, true)];
+        if (cancel_whnf) throw SpineSearchLimit{};
         Json::require(binder.op == Op::Pi, "projection parameter telescope ended early");
         type = open(binder.b, params[params.size() - i - 1], 0, depth + 1);
     }

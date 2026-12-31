@@ -36,6 +36,8 @@ def main():
     args = parser.parse_args()
     if platform.system() != "Linux":
         parser.error("run on Linux")
+    if "--soft-spine-limit" in args.checker_arg:
+        parser.error("the test toggles --soft-spine-limit itself")
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     lean = args.lean_bin.resolve()
@@ -72,11 +74,20 @@ def main():
                         if not match or result.returncode not in (expected, 2):
                             raise RuntimeError(f"{path.name} {options}: {result.stderr[:500]}")
                         expired, throws = map(int, match.groups())
+                        whnf = re.search(r"stopped_whnf=(\d+)", result.stderr)
+                        stopped = int(whnf[1]) if whnf else 0
+                        if stopped and (not soft or "--stop-expired-whnf" not in args.checker_arg):
+                            raise RuntimeError("unexpected interruption of WHNF")
                         if limit < 4096 and not (expired if soft else throws):
                             raise RuntimeError(f"cutoff not exercised: {path.name}, {options}")
                         counts[result.returncode] += 1
                         results.append(dict(case=path.stem, lean=expected, work=limit, cache=cache,
-                                            soft=soft, expired=expired, throws=throws, code=result.returncode))
+                                            soft=soft, expired=expired, throws=throws,
+                                            stopped_whnf=stopped, code=result.returncode))
+    if "--stop-expired-whnf" in args.checker_arg:
+        for cache in (True, False):
+            if not any(r["stopped_whnf"] for r in results if r["cache"] == cache and r["code"] == 0):
+                raise RuntimeError(f"WHNF cancellation not exercised with cache={cache}")
     (out / "results.json").write_text(json.dumps(results, indent=2))
     print(dict(counts))
 

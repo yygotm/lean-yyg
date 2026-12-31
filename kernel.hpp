@@ -267,6 +267,9 @@ public:
     uint64_t suspended_spine_successes = 0;
     uint64_t spine_search_cutoffs = 0;
     bool soft_spine_limit = false, measure_search = false;
+    bool stop_expired_whnf = false;
+    unsigned spine_grace = 4096;
+    uint64_t stopped_whnf = 0;
     uint64_t soft_expirations = 0, hard_unwinds = 0, no_reentry = 0;
     std::array<uint64_t, 5> reentry_work{};
     Profile::Lookups infer_events{}, specialize_events{};
@@ -1574,6 +1577,7 @@ private:
     unsigned fuel = 0;
     unsigned spine_fuel_floor = 0;
     bool spine_expired = false, measured_reentry = false;
+    bool cancel_whnf = false;
     struct SpineSearchLimit {};
     struct Inferred { Id epoch, term, type; };
     unsigned inference_shift = 20, universe_shift = 20;
@@ -1865,10 +1869,11 @@ private:
             if (!soft_spine_limit) throw SpineSearchLimit{};
             if (!spine_expired) {
                 spine_expired = true;
+                cancel_whnf = stop_expired_whnf;
                 ++spine_search_cutoffs;
                 ++soft_expirations;
             }
-            if (fuel <= 1 || spine_fuel_floor - fuel >= 4096) throw SpineSearchLimit{};
+            if (fuel <= 1 || spine_fuel_floor - fuel >= spine_grace) throw SpineSearchLimit{};
         }
         if (profiling) ++profiling->work[static_cast<size_t>(work)];
         if (measure_steps) ++measured_steps[static_cast<size_t>(work)];
@@ -2570,8 +2575,15 @@ private:
 #endif
         return false;
     }
+    // Only a cancelled speculative comparison can receive a partial reduct.
+    // Its root discards the result, and no intervening WHNF is published.
+    Id interrupted_whnf(Id id) {
+        if (measure_search) ++stopped_whnf;
+        return id;
+    }
     Id whnf(Id id, unsigned depth, bool delta, bool hold = false) {
         SCOPE_TERM_ROLE(Inspect);
+        if (cancel_whnf) return interrupted_whnf(id);
         auto op = terms[id].op;
         if (op != Op::App && op != Op::Let && op != Op::Proj && !(delta && op == Op::Const)) return id;
         if (in_deferred_body && can_defer_term(id)) {
@@ -2638,6 +2650,7 @@ private:
                 profiling->deepest_whnf_depth = depth;
             }
             step(depth, Work::Whnf);
+            if (cancel_whnf) return interrupted_whnf(id);
             auto e = terms[id];
             if (e.op == Op::Let) {
                 if (profiling) ++profiling->zeta;
@@ -2678,6 +2691,7 @@ private:
             if (iterative_whnf_spines && terms[e.a].op == Op::App)
                 return whnf_application_spine(id, depth, delta, hold, hold_child);
             Id head = whnf(e.a, depth + 1, delta, hold_child);
+            if (cancel_whnf) return interrupted_whnf(id);
             auto [result, reduced] = apply_normal_head(id, head, depth, delta, hold, hold_child, false);
             if (!reduced) return result;
             id = result;
@@ -2723,11 +2737,15 @@ private:
         Id head = id;
         while (terms[head].op == Op::App) {
             step(depth, Work::Whnf);
+            if (cancel_whnf) return interrupted_whnf(id);
             pending.push_back(head);
             head = terms[head].a;
         }
         head = whnf(head, depth + 1, delta, hold_child);
         for (size_t i = pending.size(); i > 0; --i) {
+            // head alone is missing unapplied arguments. Return the original
+            // application, which has the correct type even on early exit.
+            if (cancel_whnf) return interrupted_whnf(id);
             bool hold_result = i == 1 ? hold : hold_child;
             auto [result, reduced] = apply_normal_head(pending[i - 1], head, depth + 1, delta, hold_result,
                                                        hold_child, true);
@@ -3184,7 +3202,7 @@ private:
                 k.spine_fuel_floor = 0;
                 if (k.spine_expired) {
                     if (k.measure_search && !k.measured_reentry) ++k.no_reentry;
-                    k.spine_expired = k.measured_reentry = false;
+                    k.spine_expired = k.measured_reentry = k.cancel_whnf = false;
                 }
             }
         } restore{*this};
@@ -3742,6 +3760,7 @@ private:
     }
     Id sort_of(Id id, unsigned depth) {
         auto type = terms[whnf(infer(id, depth + 1), depth + 1, true)];
+        if (cancel_whnf) throw SpineSearchLimit{};
         Json::require(type.op == Op::Sort, "expected a type");
         return type.a;
     }
@@ -3749,6 +3768,7 @@ private:
     // replacing parameters and fields with well-typed arguments.
     Id known_type_sort(Id id, unsigned depth) {
         auto type = terms[whnf(infer_checked_term(id, depth + 1), depth + 1, true)];
+        if (cancel_whnf) throw SpineSearchLimit{};
         Json::require(type.op == Op::Sort, "expected a checked field type");
         return type.a;
     }
@@ -3969,6 +3989,7 @@ private:
     }
     Expr application_telescope(Id fn, unsigned depth) {
         auto fn_type = terms[whnf(fn, depth, true)];
+        if (cancel_whnf) throw SpineSearchLimit{};
         if (fn_type.op != Op::Pi) {
             Json::require(fn_type.op != Op::Sort, "application of a sort");
             throw Decline("function type did not reduce to a telescope");
@@ -4089,6 +4110,7 @@ private:
             auto frame = frames[--count];
             if (frame.op == Op::Pi) {
                 auto range = terms[whnf(type, depth + 1, true)];
+                if (cancel_whnf) throw SpineSearchLimit{};
                 Json::require(range.op == Op::Sort, "expected a type");
                 type = make(Op::Sort, level(LevelKind::IMax, frame.sort, range.a));
             } else if (frame.op == Op::Lam) {
@@ -4146,6 +4168,7 @@ private:
         for (auto it = pending.rbegin(); it != pending.rend(); ++it) {
             if (it->op == Op::Pi) {
                 auto sort = terms[whnf(type, depth + 1, true)];
+                if (cancel_whnf) throw SpineSearchLimit{};
                 Json::require(sort.op == Op::Sort, "expected a type");
                 type = make(Op::Sort, level(LevelKind::IMax, it->domain_sort, sort.a));
             } else {
