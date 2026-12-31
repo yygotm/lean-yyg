@@ -3,7 +3,7 @@
 Lean 4 の NDJSON エクスポートを検査する、独立した C++20 チェッカーの試作。公開の Lean 仕様と Arena の入出力契約を参照して実装した。
 [Lean エクスポート形式](https://lean-lang.org/doc/reference/latest/External-Kernels/) · [Arena 提出仕様](https://github.com/leanprover/lean-kernel-arena#contributing-checkers)
 
-2026/12/31 21:02 JSTに、固定Mathlibの118,667,316行・820,355宣言をScopecheckで検査し、受理した。Linux単一コアでCPU 941.29秒、壁時計941.38秒、最大RSS 2,505,932 KiB。公式Arena方式での命令数と順位は未計測。
+2026/12/31 21:02 JSTに固定Mathlibの全118,667,316行・820,355宣言をScopecheckで受理した。最速の全体実測は同日21:38 JSTのCPU 870.63秒、壁時計870.74秒、最大RSS 2,505,648 KiB。固定入力、Linuxホスト、単一コア、15 GiBの実行枠を揃えたlean-meatのCPU時間は60.79秒で、Scopecheckは14.32倍。公式Arena方式での命令数と順位は未計測。
 
 ## 実装
 
@@ -634,6 +634,23 @@ make -B -j1 CPPFLAGS=-DSCOPECHECK_RUST_UNIVERSES \
 
 `--progress-every=10000000 --progress-work` は検査の進行に沿って累積CPU、最大RSS、生成・再利用した一時項、型変換と代入のworkを出力する。共有される適用途中の型を逐次推論に戻す試作は、固定844万行で基準21.89秒、適用列のみ19.11秒に対して26.49秒だった。宇宙の代入キャッシュも別の固定844万行比較で適用列のみ19.05秒から26.86秒に増えた。両試作の計測を終えた。ログは `profile/shared-telescope-and-reachability/prefix-8441206.tsv` と `profile/legacy-acc-and-conversion/prefix-8441206.tsv`。
 
+### 全入力の区間別計測
+
+同一バイナリのCPU 8・15 GiB・計測ありの対照では、両構成がMathlib全体を受理した。元のCPU 949.05秒に対し、適用列の一括代入は1,074.89秒。最大RSSは2,506,044 KiBと2,510,024 KiB。一括代入のworkは、代入関数内で訪れた式ノードを含むカウンタ。
+
+| 行範囲（百万） | 元のCPU秒 | 適用列のCPU秒 | 元の一括代入work | 適用列の一括代入work |
+|---|---:|---:|---:|---:|
+| 0–10 | 32.22 | 32.96 | 228,575,634 | 325,985,462 |
+| 20–30 | 99.15 | 111.44 | 708,002,455 | 2,514,144,037 |
+| 50–60 | 37.56 | 65.29 | 445,497,668 | 3,248,447,636 |
+| 60–70 | 63.00 | 83.47 | 897,207,202 | 2,084,970,887 |
+| 70–80 | 209.56 | 211.89 | 2,790,765,858 | 4,738,930,067 |
+| 80–90 | 126.54 | 156.12 | 1,287,575,293 | 2,439,471,730 |
+
+CPUとworkは各実行の累積ログから区間の両端を差し引いた。50–60百万行では、一時式の再利用も2.97億回から23.27億回に増えた。再利用が増えた区間でも、一括代入が同じ部分を訪れる費用が残る。ログは `profile/whole-work-profile-cpu8/`。
+
+固定Mathlibの先頭8,441,206行（SHA-256 `a06c2dc0b653216a07236946a1b3516b2b1df5f30d930fcdd081706008b1f5df`）では、入力式を構造で照合する試作が重複を1件も検出せず、CPU中央値は25.86秒から28.33秒だった。閉じた入力式の変換成功を宣言間で保存する別の試作は、Algebra.Smoothの依存閉包で1,441回再利用したが、独立した2回ずつのCPU中央値は7.44秒から7.26秒だった。どちらもソースを実験用に保存した。ログは `profile/alias-input-expressions/` と `profile/closed-equality-results/`。
+
 ### 同一ArenaデプロイでのMathlib全体
 
 公式結果を2026/12/31 17:43 JST公開の revision `cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8` から取得した。命令数のGは10億、Tは1兆。Arenaの順位表は60億命令あたり1仮想秒で表示する。Scopecheck接頭辞のローカル計測値との倍率は算出していない。[公式順位表と計測方式](https://arena.lean-lang.org/)
@@ -652,4 +669,4 @@ make -B -j1 CPPFLAGS=-DSCOPECHECK_RUST_UNIVERSES \
 | 10 | [lean-jl](https://arena.lean-lang.org/run/lean-jl/mathlib/) | 178.7 G | 1.80 min | 12.4 GB |
 | 比較用 | [公式Lean](https://arena.lean-lang.org/run/official/mathlib/) | 7.2 T | 10.8 min | 5.7 GB |
 
-Arenaの全体値では首位の命令数は公式Leanの約1/216、10位は約1/40。現在の首位基準は同じ全体入力で約334億命令を下回ること。Scopecheckの公式順位と、上位への倍率は全体完走後に公式方式で評価する。
+Arenaの全体値では首位の命令数は公式Leanの約1/216、10位は約1/40。現在の首位基準は同じ全体入力で約334億命令を下回ること。Scopecheckの公式順位と命令数での差は未計測。
