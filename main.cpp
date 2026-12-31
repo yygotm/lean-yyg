@@ -1444,6 +1444,7 @@ int main(int argc, char* argv[]) {
                       << " spine_search_cutoffs=" << export_file.kernel.spine_search_cutoffs
                       << " proof_aware_k_reductions=" << export_file.kernel.proof_aware_k_reductions
                       << " iterative_declaration_retries=" << export_file.kernel.iterative_declaration_retries
+                      << " telescope_fallbacks=" << export_file.kernel.telescope_fallbacks
                       << " deferred_whnf_tasks=" << export_file.kernel.deferred_whnf_tasks
                       << " reused_batch_open=" << export_file.kernel.reused_batch_open
                       << " reused_temporary=" << export_file.kernel.reused_temporary
@@ -1481,6 +1482,7 @@ int main(int argc, char* argv[]) {
                              << " spine_search_cutoffs=" << export_file.kernel.spine_search_cutoffs
                              << " proof_aware_k_reductions=" << export_file.kernel.proof_aware_k_reductions
                              << " iterative_declaration_retries=" << export_file.kernel.iterative_declaration_retries
+                             << " telescope_fallbacks=" << export_file.kernel.telescope_fallbacks
                              << " deferred_whnf_tasks=" << export_file.kernel.deferred_whnf_tasks
                              << " sequential_retries=" << export_file.kernel.sequential_retries
                              << " reused_temporary=" << export_file.kernel.reused_temporary << '\n';

@@ -274,6 +274,7 @@ public:
     } k_major;
     bool retry_iterative_declaration = false;
     uint64_t iterative_declaration_retries = 0;
+    uint64_t telescope_fallbacks = 0;
     uint64_t deferred_whnf_tasks = 0;
     std::string scoped_retry_failure;
     unsigned work_budget = 1'000'000;
@@ -459,31 +460,7 @@ public:
         Json::require(terms[declaration.type].loose == 0 &&
                       (declaration.value == missing || terms[declaration.value].loose == 0),
                       "unbound de Bruijn index in a declaration");
-        first_failure = AttemptFailure::Count;
-        auto verify = [&] {
-            const bool preferred = prefer_proof_conversion && !(recursive_proof_types && eta_proof_fields);
-            if (preferred && check_preferred_proofs(declaration)) return;
-            if (preferred && prioritize_retries && check_priority_retries(declaration)) return;
-            check_default_body(declaration);
-        };
-        try {
-            verify();
-        } catch (const Decline&) {
-            if (!retry_iterative_declaration || (iterative_application && iterative_open)) throw;
-            // check_body discarded the failed attempt's scratch arena. Keep the
-            // verified environment immutable until the declaration succeeds.
-            struct Restore {
-                Kernel& kernel;
-                bool application, open;
-                ~Restore() {
-                    kernel.iterative_application = application;
-                    kernel.iterative_open = open;
-                }
-            } restore{*this, iterative_application, iterative_open};
-            ++iterative_declaration_retries;
-            iterative_application = iterative_open = true;
-            verify();
-        }
+        verify_declaration_body(declaration);
         Id name = declaration.name;
         if (retry_held_arithmetic && declaration.kind == DeclKind::Def)
             declaration.nat_iteration_arity = nat_iterator_arity(declaration);
@@ -502,6 +479,63 @@ public:
     }
 
 private:
+    void verify_declaration_body(const Decl& declaration) {
+        first_failure = AttemptFailure::Count;
+        const bool preferred = prefer_proof_conversion && !(recursive_proof_types && eta_proof_fields);
+        auto probe = [&] {
+            return check_preferred_proofs(declaration) ||
+                   (prioritize_retries && check_priority_retries(declaration));
+        };
+        auto verify = [&] {
+            if (preferred && probe()) return;
+            check_default_body(declaration);
+        };
+        if (batch_binders || batch_checked_application) {
+            try {
+                if (preferred) {
+                    if (probe()) return;
+                } else {
+                    check_body(declaration);
+                    return;
+                }
+            } catch (const Decline&) {
+                // Only the original search can decide to decline.
+            } catch (const Invalid&) {
+                // Confirm a rejection through the original search too.
+            }
+            ++telescope_fallbacks;
+            first_failure = AttemptFailure::Count;
+        }
+        // check_body has discarded the probe's scratch state. Use the old
+        // substitution order throughout the full search, including retries.
+        struct RestoreBatch {
+            Kernel& k;
+            bool binders, application;
+            ~RestoreBatch() {
+                k.batch_binders = binders;
+                k.batch_checked_application = application;
+            }
+        } restore_batch{*this, batch_binders, batch_checked_application};
+        batch_binders = batch_checked_application = false;
+        try {
+            verify();
+        } catch (const Decline&) {
+            if (!retry_iterative_declaration || (iterative_application && iterative_open)) throw;
+            // check_body discarded the failed attempt's scratch arena. Keep the
+            // verified environment immutable until the declaration succeeds.
+            struct Restore {
+                Kernel& kernel;
+                bool application, open;
+                ~Restore() {
+                    kernel.iterative_application = application;
+                    kernel.iterative_open = open;
+                }
+            } restore{*this, iterative_application, iterative_open};
+            ++iterative_declaration_retries;
+            iterative_application = iterative_open = true;
+            verify();
+        }
+    }
     enum class ConversionRetry { EtaExpansion, SuspendedSpines };
     unsigned application_prefix_depth = missing;
     bool check_preferred_proofs(const Decl& declaration) {
