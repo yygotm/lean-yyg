@@ -970,7 +970,8 @@ int main(int argc, char* argv[]) {
         else if (arg == "--phase-times") export_file.measure_phases = export_file.kernel.measure_conversion_time = true;
         else if (arg == "--declaration-times") export_file.measure_declarations = true;
         else if (arg == "--legacy-inductives") export_file.check_legacy_inductives = true;
-        else if (arg == "--open-sites") {
+        else if (arg == "--open-sites" || arg == "--open-lengths") {
+            export_file.kernel.measure_open_lengths |= arg == "--open-lengths";
             export_file.kernel.measure_open_sites = true;
             export_file.kernel.measure_steps = true;
         }
@@ -1196,6 +1197,8 @@ int main(int argc, char* argv[]) {
         else if (arg == "--fused-open-cache") export_file.kernel.memoize_fused_open = true;
         else if (arg == "--trim-batch-open") export_file.kernel.trim_batch_open = true;
         else if (arg == "--batch-infer-application") export_file.kernel.batch_infer_application = true;
+        else if (arg == "--batch-binders") export_file.kernel.batch_binders = true;
+        else if (arg == "--batch-checked-application") export_file.kernel.batch_checked_application = true;
         else if (arg == "--no-intern-temporary") export_file.kernel.intern_temporary = false;
         else if (arg == "--line-reader") line_reader = true;
         else if (arg.starts_with("--progress-every=")) {
@@ -1223,7 +1226,7 @@ int main(int argc, char* argv[]) {
         else {
             std::cerr << "usage: scopecheck [--load-only] [--stats] [--progress-every=N] [--progress-cpu] "
                          "[--progress-work] [--phase-times] "
-                         "[--declaration-times] [--open-sites] [--legacy-inductives] "
+                         "[--declaration-times] [--open-sites] [--open-lengths] [--legacy-inductives] "
                          "[--check-attempts] [--phase-checkpoint=N] [--application-prefix-stats] "
                          "[--generic-json] [--full-walk] "
                          "[--uncached] [--remember-closed-input-types] [--profile-closed-input-types] "
@@ -1258,7 +1261,7 @@ int main(int argc, char* argv[]) {
                          "[--fused-beta-substitution] [--no-beta-retry] "
                          "[--batch-open-cache] [--batch-open-after=N] [--batch-cache-bits=N] [--batch-visit-stats] "
                          "[--fused-open-cache] [--trim-batch-open] "
-                         "[--batch-infer-application] [--no-intern-temporary] "
+                         "[--batch-infer-application] [--batch-binders] [--batch-checked-application] [--no-intern-temporary] "
                          "[--early-proof-comparison] [--early-typed-proofs] [--erase-annotations] "
                          "[--no-share-universes] [--line-reader] [--diagnose-line=N] "
                          "[--diagnose-proof-types] [--diagnose-proof-fields] [--diagnose-early-proofs] "
@@ -1381,6 +1384,17 @@ int main(int argc, char* argv[]) {
             std::cerr << " other=" << total - attributed << " total=" << total << '\n';
         }
         export_file.kernel.print_batch_calls(std::cerr);
+        if (export_file.kernel.measure_open_lengths) {
+            const auto& k = export_file.kernel;
+            for (unsigned j = 0; j < k.open_lengths.size(); ++j)
+                for (unsigned i = 1; i < k.open_lengths[j].size(); ++i) {
+                    const auto& bin = k.open_lengths[j][i];
+                    std::cerr << "open_length site=" << (j ? "checked_apply" : "binder")
+                              << " length=" << i << " calls=" << bin.calls << " visits=" << bin.visits << '\n';
+                }
+            std::cerr << "checked_cache verified=" << k.checked_verified_hits << " checked=" << k.checked_hits
+                      << " misses=" << k.checked_misses << '\n';
+        }
         if (export_file.kernel.measure_application_prefixes)
             std::cerr << "application_prefix_checks=" << export_file.kernel.application_prefix_checks
                       << " application_prefix_type_checks=" << export_file.kernel.application_prefix_type_checks

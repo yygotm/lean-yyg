@@ -311,6 +311,10 @@ public:
     enum class OpenSite : size_t { Apply, CheckedApply, Binder, Conversion, Reduction, Count };
     static constexpr std::array open_sites{"apply", "checked_apply", "binder", "conversion", "reduction"};
     bool measure_open_sites = false;
+    bool measure_open_lengths = false;
+    struct OpenLength { uint64_t calls = 0, visits = 0; };
+    std::array<std::array<OpenLength, 17>, 2> open_lengths{};
+    uint64_t checked_verified_hits = 0, checked_hits = 0, checked_misses = 0;
     std::array<uint64_t, static_cast<size_t>(OpenSite::Count)> measured_open_sites{};
     bool trace_eq_comparisons = false;
     bool compare_spine_levels = true;
@@ -385,6 +389,8 @@ public:
     bool memoize_fused_open = false;
     bool trim_batch_open = false;
     bool batch_infer_application = false;
+    bool batch_binders = false;
+    bool batch_checked_application = false;
     bool intern_temporary = true;
     Id out_param = missing, semi_out_param = missing, opt_param = missing, auto_param = missing;
     Id nat_name = missing, nat_zero = missing, nat_succ = missing, nat_add = missing, nat_mul = missing, nat_pow = missing;
@@ -1898,12 +1904,31 @@ private:
 
     // Opening eliminates one binder. Closing inserts one and captures only the
     // fresh local made at that binder's entry.
-    Id open_at(OpenSite site, Id id, Id replacement, unsigned depth) {
+    Id open_at(OpenSite site, Id id, Id replacement, unsigned depth, Id application = missing) {
         if (!measure_open_sites) return open(id, replacement, 0, depth);
         constexpr auto work = static_cast<size_t>(Work::Open);
         uint64_t before = measured_steps[work];
         Id result = open(id, replacement, 0, depth);
-        measured_open_sites[static_cast<size_t>(site)] += measured_steps[work] - before;
+        auto visits = measured_steps[work] - before;
+        measured_open_sites[static_cast<size_t>(site)] += visits;
+        if (measure_open_lengths && (site == OpenSite::Binder || site == OpenSite::CheckedApply)) {
+            // Count the remaining syntactic telescope at this call, including
+            // the binder just removed. The last bucket covers lengths >= 16.
+            unsigned length = 1;
+            bool app = site == OpenSite::CheckedApply;
+            Id cursor = application != missing ? terms[application].a : id;
+            while (length < 16 && (!app || application != missing)) {
+                auto e = terms[cursor];
+                if (app && e.op == Op::App) cursor = e.a;
+                else if (!app && (e.op == Op::Lam || e.op == Op::Pi)) cursor = e.b;
+                else if (!app && e.op == Op::Let) cursor = e.c;
+                else break;
+                ++length;
+            }
+            auto& bin = open_lengths[app][length];
+            ++bin.calls;
+            bin.visits += visits;
+        }
         return result;
     }
 
@@ -3403,6 +3428,11 @@ private:
             check_scoped_input(term, expected, depth);
             return;
         }
+        if (bidirectional_binders && batch_binders && !in_deferred_body &&
+            terms[term].op == Op::Lam && terms[terms[term].b].op == Op::Lam &&
+            !terms[term].loose && !terms[expected].loose) {
+            check_lambda_sequence(term, expected, depth);
+        }
         while (bidirectional_binders && terms[term].op == Op::Lam) {
             auto lambda = terms[term];
             auto function = terms[whnf(expected, depth + 1, true)];
@@ -3619,26 +3649,42 @@ private:
     Id conversion_term_type(Id id, unsigned depth) {
         return checked_conversion_inference ? infer_checked_term(id, depth) : infer(id, depth);
     }
+    // Only the type recovery path for already checked terms may use both
+    // tables. Raw input must still pass through infer and check_type.
+    Id checked_cached_type(Id id) {
+        Id key = id * 2654435761u;
+        const auto& verified = inference_cache[key >> 20];
+        if (verified.epoch == epoch && verified.term == id) {
+            if (measure_open_lengths) ++checked_verified_hits;
+            return verified.type;
+        }
+        auto& slot = cache_slot(checked_inference_cache, wide_checked_inference, key);
+        if (slot.epoch == epoch && slot.term == id) {
+            if (measure_open_lengths) ++checked_hits;
+            return slot.type;
+        }
+        if (measure_open_lengths) ++checked_misses;
+        return missing;
+    }
     Id infer_checked_term(Id id, unsigned depth) {
         SCOPE_TERM_ROLE(Inspect);
         auto e = terms[id];
         if (!checked_conversion_inference || !memoize_inference || e.loose ||
             (e.op != Op::App && e.op != Op::Proj && e.op != Op::Pi && e.op != Op::Lam && e.op != Op::Let))
             return infer_checked_uncached(id, depth);
-        Id key = id * 2654435761u;
-        const auto& verified = inference_cache[key >> 20];
-        if (verified.epoch == epoch && verified.term == id) return verified.type;
-        auto& slot = cache_slot(checked_inference_cache, wide_checked_inference, key);
-        if (slot.epoch == epoch && slot.term == id) return slot.type;
+        Id cached = checked_cached_type(id);
+        if (cached != missing) return cached;
         Id type = infer_checked_uncached(id, depth);
         // Checking a raw input never reads this cache.
-        slot = {epoch, id, type};
+        cache_slot(checked_inference_cache, wide_checked_inference, id * 2654435761u) = {epoch, id, type};
         return type;
     }
     Id infer_checked_uncached(Id id, unsigned depth) {
         record_deep_inference(id, depth);
         step(depth, Work::Infer);
         auto e = terms[id];
+        if (batch_binders && checked_conversion_inference && !in_deferred_body &&
+            !e.loose && binder_pair(e)) return infer_binder_sequence<true>(id, depth);
         switch (e.op) {
         case Op::Local: return locals[e.a];
         case Op::Sort: return make(Op::Sort, level(LevelKind::Succ, e.a));
@@ -3647,8 +3693,11 @@ private:
             return instantiate(d.type, d.params, e.b, depth + 1);
         }
         case Op::App: {
+            if (batch_checked_application && checked_conversion_inference && !in_deferred_body &&
+                !e.loose && terms[e.a].op == Op::App)
+                return infer_checked_spine(id, depth);
             auto domain = application_telescope(infer_checked_term(e.a, depth + 1), depth + 1);
-            return open_at(OpenSite::CheckedApply, domain.b, e.b, depth + 1);
+            return open_at(OpenSite::CheckedApply, domain.b, e.b, depth + 1, id);
         }
         case Op::Pi: {
             auto domain = known_type_sort(e.a, depth + 1);
@@ -3712,6 +3761,8 @@ private:
         record_deep_inference(id, depth);
         step(depth, Work::Infer);
         auto e = terms[id];
+        if (batch_binders && !in_deferred_body && !e.loose && binder_pair(e))
+            return infer_binder_sequence<false>(id, depth);
         switch (e.op) {
         case Op::Bound: throw Invalid("unbound de Bruijn index");
         case Op::Local: return locals[e.a];
@@ -3854,6 +3905,114 @@ private:
             }
             if (pending.empty()) return type;
         }
+    }
+    static constexpr size_t telescope_chunk = 24;
+    static bool binder_op(Op op) { return op == Op::Lam || op == Op::Pi || op == Op::Let; }
+    bool binder_pair(Expr e) const {
+        return binder_op(e.op) && binder_op(terms[e.op == Op::Let ? e.c : e.b].op);
+    }
+    Id open_sequence(Id id, std::span<const Id> values, OpenSite site, unsigned depth) {
+        // The innermost binder is the last entry. Ignore outer bindings
+        // beyond the highest index occurring free in this particular term.
+        size_t keep = std::min<size_t>(values.size(), terms[id].loose);
+        if (!keep) return id;
+        if (keep == 1) return open_at(site, id, values.back(), depth);
+        return open_many(id, values.last(keep), depth);
+    }
+    void check_lambda_sequence(Id& term, Id& expected, unsigned depth) {
+        std::array<Id, telescope_chunk> locals;
+        size_t count = 0, type_start = 0;
+        while (terms[term].op == Op::Lam && count < locals.size()) {
+            auto lambda = terms[term];
+            auto scope = std::span(locals).first(count);
+            if (terms[expected].op != Op::Pi) {
+                expected = open_sequence(expected, scope.subspan(type_start), OpenSite::Binder, depth + 1);
+                type_start = count;
+                Id reduced = whnf(expected, depth + 1, true);
+                if (terms[reduced].op != Op::Pi) break;
+                expected = reduced;
+            }
+            auto function = terms[expected];
+            step(depth, Work::Infer);
+            Id domain = open_sequence(lambda.a, scope, OpenSite::Binder, depth + 1);
+            Id wanted = open_sequence(function.a, scope.subspan(type_start), OpenSite::Binder, depth + 1);
+            sort_of(domain, depth + 1);
+            check_types(domain, wanted, depth + 1);
+            locals[count++] = local(wanted);
+            term = lambda.b;
+            expected = function.b;
+        }
+        auto scope = std::span(locals).first(count);
+        term = open_sequence(term, scope, OpenSite::Binder, depth + 1);
+        expected = open_sequence(expected, scope.subspan(type_start), OpenSite::Binder, depth + 1);
+    }
+    template<bool Checked>
+    Id infer_binder_sequence(Id id, unsigned depth) {
+        struct Frame { Op op; Id domain, sort; };
+        std::array<Frame, telescope_chunk> frames;
+        std::array<Id, telescope_chunk> values;
+        size_t count = 0;
+        while (count < values.size() && binder_op(terms[id].op)) {
+            if (count) step(depth, Work::Infer);
+            auto e = terms[id];
+            auto scope = std::span(values).first(count);
+            Id domain = e.a, sort = missing;
+            if (!Checked || e.op != Op::Let) {
+                domain = open_sequence(domain, scope, OpenSite::Binder, depth + 1);
+                if constexpr (!Checked) sort = sort_of(domain, depth + 1);
+                else if (e.op == Op::Pi) sort = known_type_sort(domain, depth + 1);
+            }
+            if (e.op == Op::Let) {
+                Id value = open_sequence(e.b, scope, OpenSite::Binder, depth + 1);
+                if constexpr (!Checked) check_type(value, domain, depth + 1);
+                values[count] = value;
+                id = e.c;
+            } else {
+                values[count] = local(domain);
+                id = e.b;
+            }
+            frames[count++] = {e.op, domain, sort};
+        }
+        id = open_sequence(id, std::span(values).first(count), OpenSite::Binder, depth + 1);
+        Id type = Checked ? infer_checked_term(id, depth + 1) : infer(id, depth + 1);
+        while (count) {
+            auto frame = frames[--count];
+            if (frame.op == Op::Pi) {
+                auto range = terms[whnf(type, depth + 1, true)];
+                Json::require(range.op == Op::Sort, "expected a type");
+                type = make(Op::Sort, level(LevelKind::IMax, frame.sort, range.a));
+            } else if (frame.op == Op::Lam) {
+                type = make(Op::Pi, frame.domain, close(type, values[count], 0, depth + 1));
+            }
+        }
+        return type;
+    }
+    Id infer_checked_spine(Id id, unsigned depth) {
+        std::array<Id, telescope_chunk> args;
+        size_t start = args.size();
+        Id type = missing;
+        while (start && terms[id].op == Op::App) {
+            if (start < args.size()) {
+                if (memoize_inference && (type = checked_cached_type(id)) != missing) break;
+                step(depth, Work::Infer);
+            }
+            auto app = terms[id];
+            args[--start] = app.b;
+            id = app.a;
+        }
+        if (type == missing) type = infer_checked_term(id, depth + 1);
+        auto spine = std::span(args).subspan(start);
+        size_t applied = 0;
+        for (size_t i = 0; i < spine.size(); ++i) {
+            auto binder = terms[type];
+            if (binder.op != Op::Pi) {
+                type = open_sequence(type, spine.subspan(applied, i - applied), OpenSite::CheckedApply, depth + 1);
+                binder = application_telescope(type, depth + 1);
+                applied = i;
+            }
+            type = binder.b;
+        }
+        return open_sequence(type, spine.subspan(applied), OpenSite::CheckedApply, depth + 1);
     }
     Id infer_binders(Id id, unsigned depth) {
         struct Binder { Op op; Id domain, domain_sort, variable; };
