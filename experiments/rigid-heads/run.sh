@@ -7,7 +7,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 early=$(realpath -e "$1")
 out=$(realpath -m "$2")
 tag=$3
-case "$tag" in count|split|rigid|marked|oracle|covered|frames) ;; *) exit 2;; esac
+case "$tag" in count|split|rigid|marked|oracle|covered|frames|selector) ;; *) exit 2;; esac
 mkdir -p "$out"
 mkdir "$out/$tag-src"
 cd "$out/$tag-src"
@@ -26,7 +26,8 @@ case "$tag" in
         python3 "$here/rigid.py"
         if test "$tag" != rigid; then python3 "$here/marked.py"; fi
         if test "$tag" = oracle; then extra+=(-DCHECK_RIGID); fi
-        if test "$tag" = frames; then python3 "$here/frames.py"; fi
+        if [[ $tag == frames || $tag == selector ]]; then python3 "$here/frames.py"; fi
+        if test "$tag" = selector; then python3 "$here/selector.py"; fi
         if test "$tag" = covered; then python3 "$here/covered.py"; fi
         ;;
 esac

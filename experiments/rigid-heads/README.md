@@ -2,6 +2,8 @@
 
 2027/1/1。比較基準は [early](../conversion-paths/README.md)。全構成にSSSE3の読み取り、深さ1,024、先行比較16,384、GMP、適用の代入命令列が入る。実験は標準ビルドから分離した。
 
+[単独ビルドと分岐選択版selectorの計測](selector.md)。build.shでearly、marked、frames、selectorのいずれかを中間ビルドなしで作れる。
+
 ## 判定
 
 [全503件の入力別結果](frames-matrix.tsv)。固定した公式デプロイ cb9adefe の入出力をLinuxで照合した。採点対象外12件は含めない。公式提出はしていない。
