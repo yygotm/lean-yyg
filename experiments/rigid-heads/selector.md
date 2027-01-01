@@ -42,6 +42,18 @@
 
 同一LinuxホストのCallgrind 3.26.0。起動と読み込みを含む。公式順位を計算するハードウェア命令数と区別する。
 
+## Linuxでの0節版
+
+一括代入のメモ化で最初に飛ばす節を64から0に変える。[build-zero.sh](build-zero.sh) は64節用と0節用の起動ファイルを同じ実行ファイルに対して生成する。前提と学習用引数は[再現方法](#再現方法)の通り。実測と同じ学習ありで再ビルドし、実行ファイルの全バイト一致と、新しい起動ファイルでの先頭461,789行の受理を確認した。
+
+```bash
+unset SCOPECHECK_BINARY
+bash experiments/rigid-heads/build-zero.sh "$OUT" "$PROBES" "$REPORT"
+bash "$OUT/selector-zero.sh" "$INPUT"
+```
+
+CPU 2に固定した1回ずつの全Mathlib計測で、64節版918,082,394,797命令から0節版912,458,990,797命令に0.61%減少した。Linuxの `perf stat -e instructions:u` を使用。0節版で[503件の判定](frames-matrix.tsv)は64節版と全バイト一致した。小規模493件の上限は各180秒で時間切れなし。Navierを含む追加10件も全て実行した。独立の深い式10件、射影64件、分岐16件も64節版と判定差なし。
+
 ## 再現方法
 
 [build.sh](build.sh) はLinux上でリポジトリ直下のソースと実験差分から指定した版だけを構築する。中間版のビルドは不要。Bash、git、Python 3.11以降、C++20対応GCC、GMP開発用ファイル、SSSE3が必要。空き領域に新しい出力先を指定する。PROBESとREPORTを省くと学習なしでビルドする。実測は独自51件で学習したGCC 15.2.0を使用した。

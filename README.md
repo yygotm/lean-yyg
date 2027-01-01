@@ -5,7 +5,7 @@ Lean 4 の NDJSON エクスポートを検査する、独立した C++20 チェ�
 
 ## 採点対象の検査状況
 
-2027/1/1、[簡約の要否を宣言登録時に記録し、深い適用をスタックで検査する実験版frames](experiments/rigid-heads/README.md)で、公式デプロイ `cb9adefe` の採点対象503件をLinuxで全件実行した。**期待判定と一致424件、保留79件、誤受理・誤拒否・未実行は各0件。** 全入力のバイト数とSHA-256を公式記録と照合した。[503件の判定表](experiments/rigid-heads/frames-matrix.tsv)と[ビルド手順](experiments/rigid-heads/README.md#linuxでの再現)を公開した。標準ビルドは変更していない。公式順位は未取得。
+2027/1/1、[分岐を選択し、一括代入のメモ化を最初から行う実験版selector（0節）](experiments/rigid-heads/selector.md)で、公式デプロイ `cb9adefe` の採点対象503件をLinuxで全件実行した。**期待判定と一致424件、保留79件、誤受理・誤拒否・未実行は各0件。** 全入力のバイト数とSHA-256を公式記録と照合した。[503件の判定表](experiments/rigid-heads/frames-matrix.tsv)と[ビルド手順](experiments/rigid-heads/selector.md#linuxでの0節版)を公開した。標準ビルドは変更していない。公式順位は未取得。
 
 | 対象 | 受理 | 拒否 | 保留 |
 |---|---:|---:|---:|
@@ -14,7 +14,7 @@ Lean 4 の NDJSON エクスポートを検査する、独立した C++20 チェ�
 
 [深さ1,024の比較基準](experiments/depth-comparison/matrix.tsv)から[射影比較を追加したearly](experiments/conversion-paths/README.md)で2件、framesでさらに `perf/args-before-unfold-tree`、`perf/beta-ladder`、`perf/church-numerals` の3件が保留から受理に変わった。Mathlib全820,355宣言とNavier全126,468宣言を同一バイナリで受理。小規模493件に含まれない正例10件のうち8件を受理し、ConLecheとReachabilityは作業量上限で保留。判定自由の12件は集計に含めない。
 
-[全体計測](experiments/rigid-heads/README.md#命令数の比較)ではearlyが957,496,546,596 Ir。同じLinuxホストのCallgrindで測った固定6位doppioの9.66倍。framesは24定理の依存閉包でearlyから3.25%減り、doppioの7.44倍だった。全体での改善幅は計測中。
+全MathlibをLinuxで `perf stat -e instructions:u` により測定。framesの945,550,047,704命令からselectorの64節版で918,082,394,797命令、0節版で **912,458,990,797命令** に減った。frames比3.50%減、64節版比0.61%減。公式公表値との比は1位leanerの27.28倍、10位lean-jlの5.11倍。公式とローカルは環境が異なる。
 
 ### リテラル検査を追加した版の記録
 
@@ -48,20 +48,20 @@ python3 verify_literal_conflicts.py ./scopecheck-arena "$LEANCHECKER" "$CORPUS/b
 
 [2027/1/1 10:00:11 JSTのデプロイ](https://github.com/leanprover/lean-kernel-arena/commit/af4cbec9706232708f9f113970d0c1cf4160cef3) の[公式順位表](https://arena.lean-lang.org/)と[結果JSON](https://arena.lean-lang.org/results.json)を確認した。固定入力はLean 4.38.0-rc1、lean4export 3.2.0、Mathlib全118,667,316行、SHA-256 `69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290`。手元の入力と一致する。`cb9adefe` から全515件の名前・期待判定・入力SHAの組に変更はなかった。
 
-| 順位 | 実装 | Mathlib公式命令数 | 公式の壁時計（秒） | 深さ1,024のIr ÷ 公式命令数 |
+| 順位 | 実装 | Mathlib公式命令数 | 公式の壁時計（秒） | selector 0節のローカル命令数 ÷ 公式命令数 |
 |---:|---|---:|---:|---:|
-| 1 | leaner | 33,442,591,389 | 13.052 | 28.64 |
-| 2 | lojok | 63,969,359,240 | 24.416 | 14.97 |
-| 3 | lean-meat | 66,634,459,248 | 54.961 | 14.37 |
-| 4 | bee-lean | 73,983,220,605 | 65.269 | 12.95 |
-| 5 | diesis | 83,246,225,281 | 13.321 | 11.51 |
-| 6 | doppio | 99,098,323,919 | 60.680 | 9.67 |
-| 7 | pluplu | 155,721,086,509 | 3.333 | 6.15 |
-| 8 | sieve | 156,647,996,409 | 11.110 | 6.11 |
-| 9 | orleans | 167,121,885,119 | 6.003 | 5.73 |
-| 10 | lean-jl | 178,722,678,921 | 107.535 | 5.36 |
+| 1 | leaner | 33,442,591,389 | 13.052 | 27.28 |
+| 2 | lojok | 63,969,359,240 | 24.416 | 14.26 |
+| 3 | lean-meat | 66,634,459,248 | 54.961 | 13.69 |
+| 4 | bee-lean | 73,983,220,605 | 65.269 | 12.33 |
+| 5 | diesis | 83,246,225,281 | 13.321 | 10.96 |
+| 6 | doppio | 99,098,323,919 | 60.680 | 9.21 |
+| 7 | pluplu | 155,721,086,509 | 3.333 | 5.86 |
+| 8 | sieve | 156,647,996,409 | 11.110 | 5.82 |
+| 9 | orleans | 167,121,885,119 | 6.003 | 5.46 |
+| 10 | lean-jl | 178,722,678,921 | 107.535 | 5.11 |
 
-公式の並びは誤受理数、誤拒否数、Mathlibの命令数による仮想時間、保留数の順。右端はScopecheckの新しい比較基準の全体957,869,481,336 Irを公式のハードウェア命令数で割った目安。計測方式が異なり、速度比や予想順位には使えない。数値上で10位に並ぶには81.34%、首位には96.51%の削減が必要。ScopecheckはArena未提出。
+公式の並びは誤受理数、誤拒否数、Mathlibの命令数による仮想時間、保留数の順。右端はselectorの0節版で実測した912,458,990,797ユーザー空間命令を公式の命令数で割った目安。ホストや計測条件が異なり、時間比や予想順位には使えない。数値上で10位に並ぶには80.41%、首位には96.33%の削減が必要。ScopecheckはArena未提出。
 
 ### 同一の計測方式で比べる
 
@@ -72,7 +72,7 @@ python3 verify_literal_conflicts.py ./scopecheck-arena "$LEANCHECKER" "$CORPUS/b
 | Scopecheck manifest | 1,056,088,094,752 | 10.66 |
 | Scopecheck joint | 1,088,336,529,666 | 10.98 |
 
-固定Mathlib全体を同じLinux機で、同じCallgrind 3.26.0を使って読み取りから終了まで検査した。新しい比較基準からdoppioの値まで89.65%の削減が必要になる。doppioのIrと公式値の差は−0.00261%。両者が近かったのはこの実行での観測で、別実装の換算係数には使わない。doppioはCPU 4、manifestはCPU 10、新しい比較基準はCPU 8。いずれも単一コア、15 GiB枠。
+固定Mathlib全体を同じLinux機で、同じCallgrind 3.26.0を使って読み取りから終了まで検査した。深さ1,024の実験版からdoppioの値まで89.65%の削減が必要になる。doppioのIrと公式値の差は−0.00261%。両者が近かったのはこの実行での観測で、別実装の換算係数には使わない。doppioはCPU 4、manifestはCPU 10、深さ1,024の実験版はCPU 8。いずれも単一コア、15 GiB枠。
 
 2027/1/1に同一Linux機、CPU 8固定、メモリ上限15 GiB、スワップなしで1本ずつ実行。入力は上記の固定Mathlib全体。全件を先頭から検査し、すべて受理した。ネットワークを分離し、入力は読み取り専用。GNU timeの測定は隔離内から行い、CPUはuser＋sys。各1回で他コアの負荷が異なるため、時間の小差から改善幅を判定しない。
 
