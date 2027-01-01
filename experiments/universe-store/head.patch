@@ -1,0 +1,35 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -159,2 +159,3 @@
+     std::vector<Id> direct_recursive_fields;
++    Id head_minor = missing;
+ };
+@@ -1167,2 +1168,6 @@
+     void finish() const {
++        std::cerr<<"environment calls="<<env_calls<<" beta="<<env_beta<<" let="<<env_let<<" projection="<<env_proj<<" iota="<<env_iota<<" allocations="<<env_alloc<<"\n";
++#ifdef SCOPECHECK_HEAD_ORACLE
++        std::cerr<<"oracle ids="<<oracle_ids<<" shapes="<<oracle_shapes<<" cancelled="<<oracle_cancel<<" extra="<<oracle_extra<<"\n";
++#endif
+         std::cerr<<"manifest thm="<<theorem_skips<<" saturated="<<saturated_skips<<"\n";
+@@ -3185,2 +3190,3 @@
+     }
++#include "head_open.hpp"
+     Id whnf_uncached(Id id, unsigned depth, bool delta, bool hold, NormalPath* path = nullptr) {
+@@ -3260,3 +3266,3 @@
+                         ++prefix_groups;
+-                        Id reduced = open_many(terms[head].b, std::span(p.values).first(p.count), depth + 1);
++                        Id reduced = head_open(terms[head].b, std::span(p.values).first(p.count), depth + 1, delta);
+                         if (cancel_whnf) return interrupted_whnf(id);
+--- a/inductive.hpp
++++ b/inductive.hpp
+@@ -550,2 +550,4 @@
+                 throw Decline("recursor rule differs from derived computation");
++            if (owner < declared && !member.indices && checked.recursive_fields.empty())
++                rule.head_minor = static_cast<Id>(parameters.size() + groups.size() + slot);
+             if (direct_iota && owner < declared && member.indices == 0 &&
+@@ -1038,3 +1040,4 @@
+     if (result == missing) {
+-        result = open_many(body, spine_arguments.first(consumed), depth + 1);
++        result = consumed==count ? head_open(body, spine_arguments, depth + 1, delta)
++                                 : open_many(body, spine_arguments.first(consumed), depth + 1);
+         for (Id argument : spine_arguments.subspan(consumed)) result = apply(result, argument);
