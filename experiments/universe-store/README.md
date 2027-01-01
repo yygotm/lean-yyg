@@ -11,6 +11,108 @@ SCOPECHECK_BINARY="$PWD/scopecheck-layout" sh run-arena.sh "$IN"
 
 仮想アドレス空間の制限が厳しい環境では領域を確保できない場合がある。領域変更だけの版では入力・一時領域の上限は項が2²⁸−2²²個、宇宙が2²⁴−2²⁰個。上限を超えると保留する。領域変更だけの版については全体のIrを測定していない。
 
+## 型推論と型変換を統合する実験
+
+2027/1/1。固定PGO版 `manifest` を共通の基準として2つの処理を独立に切り替えた。通常のビルドには適用しない。
+
+| 実験版 | 引数を保留した型の照合 | 型検査時の変換順序 |
+|---|---|---|
+| manifest | なし | 簡易比較が未決なら完全な比較 |
+| joint | あり | 同上 |
+| direct | あり | 完全な比較を直接実行 |
+| solo | なし | 完全な比較を直接実行 |
+
+### 判定の仕組み
+
+`joint.hpp` と `joint.patch` が推論と変換を一緒に進める。引数列を検査するときに、関数型の各定義域と最後の値域を「本体と検査済みの引数列」で表現する。引数は先頭から一つずつ検査する。引数自身が関数適用なら、その推論にも未展開の期待型を渡す。最後の値域と期待型を直接照合できれば、両者の項を組み立てずに検査を終了する。
+
+* 置換値は自由なde Bruijn添字を含まないものに限定。Piとラムダの本体で束縛の深さを増やし、置換する変数とそのまま残す変数を分ける。環境に依存する本体は同じIDでも一致とみなさない。定数の宇宙引数をすべて照合し、宇宙代入が保留中の多相部分には従来の具体化を使う。
+* 照合は最大32単位の構造比較。一致が示せない場合は代入を実行し、通常の型変換で判定する。証明の無関係性、η、定義展開などはこの構造比較で推測しない。
+* 結果の共有は宣言の試行内だけ。検査済みの適用のID、本体ID、末尾の引数の個数、世代を保持し、再利用時には元の適用から引数を復元する。スタック上の環境を保存しない。世代の一周時に表を消去する。先行比較の作業制限中は使わない。
+* `direct.patch` はjointに追加し、`solo.patch` はmanifestに単独で追加する。通常の宣言本体の検査で簡易比較を省く。両構成とも、保留や拒否で宣言を再検査する既存の経路では元の比較順序に戻す。
+
+### 正しさの照合
+
+jointの診断版は早期一致のたびに両側の型を従来の方法で作り、`same_shape` による照合が失敗したら異常終了する。Mathlib全118,667,316行・820,355宣言を受理し、照合完了107,403,271回、不一致0回。診断用の処理も作業予算やキャッシュを使うので、通常版の一致107,092,885回とは経路が異なる。通常版は推論結果の構築を16,272,050回省き、保存した型を17,962,229回参照した。
+
+`joint_probe.cpp` はUBSan付きで、引数の位置、異なる局所変数、ラムダとPiの内側、異なる宇宙を含む9,608組を代入後の構造と照合した。開いた置換値、欠けた引数、探索の上限、世代の切り替えと一周も検査した。これらの差分検査は健全性の形式証明を与えない。
+
+小規模493件はjoint、direct、soloの全構成がmanifestとファイル別に一致した。正例244受理・14保留、反例166拒否・69保留。誤受理・誤拒否・時間切れ・エラーは各0件。独自51件は26受理・7拒否・18保留で一致し、矛盾する設定20件、リテラルの反例10件を拒否、対照21件を受理した。証明引数96判定（40受理・12拒否・44保留）と宇宙引数10判定（2受理・6拒否・2保留）も基準と一致した。セット外の大型正例の再確認はMathlibのみ。採点対象503件の完全合格は未達。
+
+### 代表6入力の命令参照数
+
+同一入力でのCallgrind 3.26.0のIr。各入力を別プロセスで読み取りから検査終了まで測定した。すべて受理。合計は重複する依存宣言を含み、全Mathlibの推定には使わない。
+
+| 入力 | 6位 doppio | manifest | joint | direct | solo |
+|---|---:|---:|---:|---:|---:|
+| 先頭461,789行 | 333,652,447 | 1,812,839,276 | 1,833,291,343 | 1,811,183,460 | 1,804,425,293 |
+| 20代表1 | 235,539,901 | 4,157,260,491 | 4,473,275,434 | 4,077,114,030 | 3,767,698,185 |
+| 40代表1 | 963,905,683 | 21,804,428,673 | 22,538,989,180 | 22,786,751,250 | 22,377,922,589 |
+| 70代表3 | 3,275,996,272 | 22,019,666,639 | 22,734,339,199 | 22,041,018,208 | 21,454,288,336 |
+| 80代表1 | 204,876,692 | 11,572,001,393 | 11,570,236,389 | 11,623,632,697 | 11,628,145,019 |
+| 一般8件 | 2,918,051,674 | 25,540,079,520 | 25,944,080,246 | 25,553,783,579 | 25,242,738,819 |
+| 合計 | 7,932,022,669 | 86,906,275,992 | 89,094,211,791 | 87,893,483,224 | 86,275,218,241 |
+| manifest比 | — | 基準 | +2.518% | +1.136% | −0.726% |
+| doppio比 | 1 | 10.96 | 11.23 | 11.08 | 10.88 |
+
+全実行で終了値0、各Ir集計の `Collected` と `totals` は一致。Scopecheckの各入力は通常版と計測版で時間以外の終了統計も照合した。一部でValgrindの `brk segment overflow` 警告あり。
+
+比較順を固定しても、ビューを導入した両構成は6入力合計で導入前を上回る。一般8件のjointでは `check_view` の主要な関数だけでも6.77億Ir、`view_equal` の主要な関数は3.67億Irを使った。80代表1では `whnf_uncached` の最大の項目が22.11億Ir（19.11%）、`open_uncached` が14.91億Ir（12.88%）。この入力のdoppioの全費用は2.05億Ir。型の構造照合だけで大差を埋める見込みは薄い。
+
+PGOなしのjoint診断版の `--check-attempts` で、失敗試行が宣言本体の全試行に占めるworkとCPU時間を集計した。80代表1では68.30%・51.16%、40代表1では26.94%・29.11%、一般8件では5.71%・5.65%。80代表1で8Mを使い切る試行が2件、16Mが2件あり、最後にスコープ付きWHNFで19,507,257 workの試行が成功した。この偏りを一般の宣言の費用とは分けて扱う。
+
+### 再現方法
+
+Linuxでリポジトリ直下から、GMPと独自51件の入力を準備して実行する。基準のソースには `a72684b` を使用する。診断版は性能比較から除外した。
+
+```bash
+set -eu
+study=$PWD/experiments/universe-store
+work=$(mktemp -d)
+git archive a72684b | tar -x -C "$work"
+cd "$work"
+sed -i 's/\r$//' kernel.hpp inductive.hpp
+for name in layout dual shared group both trial cold app plan delta manifest; do
+    git apply --no-index "$study/$name.patch"
+done
+cp kernel.hpp manifest.hpp.save
+cp "$study/joint.hpp" .
+for variant in manifest solo joint direct; do
+    cp manifest.hpp.save kernel.hpp
+    case $variant in
+        solo) git apply --no-index "$study/solo.patch" ;;
+        joint|direct) git apply --no-index "$study/joint.patch" ;;
+    esac
+    if [ "$variant" = direct ]; then git apply --no-index "$study/direct.patch"; fi
+    python3 build_pgo.py --arena --probes "$PROBES" "$REPORT" --output "$work/$variant"
+    SCOPECHECK_BINARY="$work/$variant" sh run-arena.sh "$IN"
+done
+cp manifest.hpp.save kernel.hpp
+git apply --no-index "$study/joint.patch"
+g++ -std=c++20 -O3 -DNDEBUG -DSCOPECHECK_GMP -DSCOPECHECK_ARENA -DSCOPECHECK_JOINT_ORACLE \
+    ${CPPFLAGS:-} main.cpp ${LDLIBS:--lgmpxx -lgmp} -o audit
+SCOPECHECK_BINARY="$work/audit" sh run-arena.sh "$IN"
+g++ -std=c++20 -O1 -DSCOPECHECK_GMP -I. -fsanitize=undefined -fno-sanitize-recover=all \
+    ${CPPFLAGS:-} "$study/joint_probe.cpp" ${LDLIBS:--lgmpxx -lgmp} -o probe
+./probe
+```
+
+公開の比較対象は実行ファイルをブラックボックスとして使用した。[doppioの固定版](https://github.com/leanprover/doppio/tree/83734e6c1ea9fd9afcfa489e7d4fb64cebf7ac47)の `checker/bin/doppio` を手元に用意して、以下をLinuxの専用作業領域から実行する。Ubuntuのbubblewrap、GNU time、Valgrind 3.26.0が必要。展開したパッケージを使う場合は `VG_PREFIX` にその `usr` ディレクトリを指定する。出力先は新規ディレクトリに限る。
+
+```bash
+systemd-run --user --scope -q -p MemoryMax=16106127360 -p MemorySwapMax=0 \
+    chrt -i 0 ionice -c3 taskset -c "$CPU" bash "$study/compare_doppio.sh" "$DOPPIO" "$IN" "$OUT"
+```
+
+スクリプトは公式ビルド指定のSHA-256を検査し、ネットワークを分離して入力を読み取り専用にし、受理・終了値・Ir集計の一致を確認する。先頭461,789行で再実行し333,652,447 Irを再現した。ScopecheckのIrは起動スクリプト相当のオプションと `--bounded-spine-search --stats` を直接指定。実験記録は `profile/joint-twentyfour/`。再構築したjointは計測したバイナリとバイト単位で一致した。
+
+| 実験版 | 実行ファイルのSHA-256 |
+|---|---|
+| manifest | `a23d3d5acacccc1cba588e9267f09f0646e38c1033f9890f380317f878b198d6` |
+| joint | `bd8d8db9902b7f6c7ab608750694e24679d3b8712558049be8fbbcb53f962422` |
+| direct | `01801c66abca43e924153bc75cd481742faffdb25930b5f919b1f68c5747866a` |
+| solo | `ccc812f4acaab6cd6bf15b94f4d0f0fb8ea2a2af23c3b9509221b1b02a682579` |
+
 ## 環境を保持する頭部簡約の試作
 
 2027/1/1。実験用の `head.patch` と `head_open.hpp` は `manifest` の後に適用する。通常のビルドや `build_layout.py` の選択肢には含めていない。
