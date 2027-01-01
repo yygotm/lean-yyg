@@ -1,0 +1,13 @@
+entry	nesting	result	depth	deepest_step	touched_bytes	untouched_bytes
+infer	100	ok	200	infer	40184	8348424
+infer	511	ok	1022	infer	184856	8203752
+infer	512	depth-limit	1024	infer	188520	8200088
+infer	1500	depth-limit	1024	infer	186920	8201688
+whnf	100	ok	99	whnf	15352	8373256
+whnf	1024	ok	1023	whnf	316632	8071976
+whnf	1025	depth-limit	1024	whnf	318680	8069928
+whnf	1500	depth-limit	1024	whnf	318680	8069928
+compare	100	ok	99	defeq	41672	8346936
+compare	1024	ok	1023	defeq	381704	8006904
+compare	1025	depth-limit	1024	defeq	383688	8004920
+compare	1500	depth-limit	1024	defeq	383688	8004920
