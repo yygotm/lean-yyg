@@ -1,0 +1,160 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -1165,6 +1165,7 @@
+         return id;
+     }
+     void finish() const {
++        std::cerr<<"compiled="<<compiled<<" runs="<<plan_runs<<" work="<<plan_work<<" ops="<<plan_ops<<"\n";
+         std::cerr<<"groups="<<prefix_groups<<" trial calls="<<root_calls<<" stable="<<stable_calls<<" hits="<<root_hits<<" work="<<root_saved<<" promotions="<<promotions<<" terms="<<((1u<<28)-terms.bottom)<<" levels="<<((1u<<24)-levels.bottom)<<" args="<<persistent_args<<"\n";
+         if (quot_count != 0 && quot_count != quot_names.size()) throw Decline("incomplete quotient package");
+     }
+@@ -1193,6 +1194,7 @@
+     }
+     void set_params(const std::vector<Id>& params) {
+         if (++epoch == 0) {
++            std::fill(plans.begin(),plans.end(),Plan{});
+             std::fill(batch_calls.begin(), batch_calls.end(), BatchCall{});
+             std::fill(inference_cache.begin(), inference_cache.end(), Inferred{});
+             open_cache.fill({});
+@@ -1808,6 +1810,128 @@
+         if (wide_cache_active) return wide[(hash >> (32 - wide_cache_bits)) ^ mode];
+         return narrow[(hash >> (32 - std::countr_zero(Size))) ^ mode];
+     }
++    // A plan is a straight-line program on immutable syntax. No inferred
++    // type, proof, argument, or result ID survives from its previous run.
++    struct Plan {
++        Id term=missing, generation=0, offset=0, length=0, work=0, depth=0;
++    };
++    struct Emit { Id a, b, c; Op kind; };
++    struct Ref { Id stamp, term, cutoff, value; };
++    static constexpr Id reg_bit=1u<<28, first_out=32, max_emit=4096;
++    static constexpr Id pool_limit=1u<<21;
++    std::vector<Plan> plans=std::vector<Plan>(1u<<16);
++    std::vector<Emit> program;
++    std::vector<Ref> refs=std::vector<Ref>(8192);
++    std::array<Id,first_out+max_emit> registers{};
++    Id compile_stamp=0;
++    uint64_t compiled=0, plan_runs=0, plan_work=0, plan_ops=0;
++    // Closed arguments remove lift. Reg 0 denotes the last argument.
++    Id emit_ref(Id id, Id cutoff, unsigned depth, Id start, unsigned& left) {
++        auto e=terms[id];
++        if (e.loose<=cutoff) return id;
++        if (depth>=128 || !left) return missing;
++        --left;
++        if (e.op==Op::Bound) return reg_bit|(e.a-cutoff);
++        auto& ref=refs[((id*2654435761u)^(cutoff*2246822519u))>>19];
++        if (ref.stamp==compile_stamp && ref.term==id && ref.cutoff==cutoff)
++            return ref.value;
++        Id a=0,b=0,c=0;
++        auto visit=[&](Id child,Id scope){return emit_ref(child,scope,depth+1,start,left);};
++        switch(e.op) {
++        case Op::Let:
++            c=visit(e.c,cutoff+1);
++            if (c==missing) return missing;
++            [[fallthrough]];
++        case Op::Pi: case Op::Lam: case Op::App:
++            b=visit(e.b,cutoff+(e.op==Op::Pi || e.op==Op::Lam));
++            if (b==missing) return missing;
++            a=visit(e.a,cutoff);
++            if (a==missing) return missing;
++            break;
++        case Op::Proj:
++            a=e.a; b=e.b; c=visit(e.c,cutoff);
++            if (c==missing) return missing;
++            break;
++        default: return missing;
++        }
++        Id index=static_cast<Id>(program.size())-start;
++        if (index>=max_emit) return missing;
++        program.push_back({a,b,c,e.op});
++        Id out=reg_bit|(first_out+index);
++        ref={compile_stamp,id,cutoff,out};
++        return out;
++    }
++    bool compile_plan(Plan& p) {
++        if (++compile_stamp==0) {
++            std::fill(refs.begin(),refs.end(),Ref{});
++            compile_stamp=1;
++        }
++        if (program.size()+max_emit>pool_limit) {
++            auto saved=p;
++            std::fill(plans.begin(),plans.end(),Plan{});
++            p=saved;
++            program.clear();
++        }
++        Id start=static_cast<Id>(program.size());
++        unsigned left=16384;
++        Id result=emit_ref(p.term,0,0,start,left);
++        if (result==missing || program.size()==start) {
++            program.resize(start);
++            p.length=missing;
++            return false;
++        }
++        p.length=static_cast<Id>(program.size())-start;
++        p.offset=start;
++        ++compiled;
++        return true;
++    }
++    Id execute_plan(const Plan& p,std::span<const Id> args) {
++        for (Id i=0;i<args.size();++i) registers[i]=args[args.size()-1-i];
++        fuel-=p.work;
++        ++plan_runs;
++        plan_work+=p.work;
++        plan_ops+=p.length;
++        auto read=[&](Id r){return r&reg_bit ? registers[r^reg_bit] : r;};
++        const auto* code=program.data()+p.offset;
++        for (Id i=0;i<p.length;++i) {
++            const auto& e=code[i];
++            Id result;
++            if (e.kind==Op::App) result=make_node<true>(Op::App,read(e.a),read(e.b),0);
++            else if (e.kind==Op::Proj) result=make(Op::Proj,e.a,e.b,read(e.c));
++            else result=make(e.kind,read(e.a),read(e.b),read(e.c));
++            registers[first_out+i]=result;
++        }
++        return registers[first_out+p.length-1];
++    }
++    Id planned_open(Id root,std::span<const Id> values,unsigned depth) {
++        auto walk=[&] {
++            begin_batch_open();
++            return open_batch_term(root,values,0,depth);
++        };
++        Id n=terms[root].loose;
++        if (!n || n>first_out || n>values.size() || in_deferred_body ||
++            !prune_substitution || iterative_substitution || !in_declaration ||
++            spine_expired || terms[root].op==Op::Bound) return walk();
++        auto args=values.last(n);
++        auto& p=plans[(root*2654435761u)>>16];
++        Id gen=durable(root)?0:epoch;
++        bool known=p.term==root && p.generation==gen;
++        if (known && p.length==missing) return walk();
++        if (known && depth<=p.depth && fuel>p.work && fuel-p.work>spine_fuel_floor) {
++            for (Id a:args) if (terms[a].loose) return walk();
++            if (p.length || compile_plan(p)) return execute_plan(p,args);
++            return walk();
++        }
++        unsigned before=fuel;
++        Id result=walk();
++        if (!spine_expired && before-fuel>=8 && before-fuel<=16384) {
++            for (Id a:args) if (terms[a].loose) return result;
++            if (!known) p={root,gen,0,0,before-fuel,depth};
++            else if (before-fuel==p.work && depth>p.depth) p.depth=depth;
++        }
++        return result;
++    }
++
+     struct BatchOpen { Id stamp, term, binder, result; };
+     std::array<BatchOpen, 4096> batch_open_cache{};
+     std::vector<BatchOpen> wide_batch_open_cache;
+--- a/inductive.hpp
++++ b/inductive.hpp
+@@ -1202,9 +1202,6 @@
+         values = values.last(std::min<size_t>(extent, values.size()));
+         if (values.size() == 1) return open(id, values.front(), 0, depth);
+     }
+-    auto compute = [&] {
+-        begin_batch_open();
+-        return open_batch_term(id, values, 0, depth);
+-    };
++    auto compute = [&] { return planned_open(id,values,depth); };
+     if (batch_calls.empty() || !in_declaration || iterative_substitution || spine_expired ||
+         depth >= max_depth || terms[id].op == Op::Bound) return compute();

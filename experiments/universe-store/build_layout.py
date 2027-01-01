@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 
-PREFIXES = ("group", "both", "trial", "cold", "app")
+PREFIXES = ("group", "both", "trial", "cold", "app", "plan")
 
 
 def main():
@@ -20,7 +20,8 @@ def main():
                         help="Build on shared IDs. group batches exposed lambdas, both also "
                              "specializes checked codomains, trial also batches on sequential retries, "
                              "cold also fuses first-use universe and binder substitutions, "
-                             "app also specializes application node construction")
+                             "app also specializes application node construction, "
+                             "plan compiles repeated simultaneous substitutions on app")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if sys.platform != "linux":
