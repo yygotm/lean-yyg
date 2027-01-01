@@ -11,6 +11,50 @@ SCOPECHECK_BINARY="$PWD/scopecheck-layout" sh run-arena.sh "$IN"
 
 仮想アドレス空間の制限が厳しい環境では領域を確保できない場合がある。入力・一時領域の上限は項が2²⁸−2²²個、宇宙が2²⁴−2²⁰個。上限を超えると保留する。この制約と全体での命令数改善が未検証であることから、通常のビルドには組み込んでいない。
 
+## 宇宙代入と束縛の置換をまとめる版
+
+基準は `f6590f6` で測定した `--prefix trial`。その上に2つの変更を順に追加する。公開用ビルドには従来と同じ独自51件を使い、Arenaの評価入力を学習には使わない。
+
+```sh
+study=$PWD/experiments/universe-store
+for mode in cold app; do
+    python3 "$study/build_layout.py" --prefix "$mode" --probes "$PROBES" "$REPORT" \
+        --output "./scopecheck-prefix-$mode"
+    SCOPECHECK_BINARY="$PWD/scopecheck-prefix-$mode" sh run-arena.sh "$IN"
+done
+```
+
+- `cold` は、宣言をまたぐ宇宙代入の表で新しいキーを登録した時点に限って、式全体への代入を保留する。型推論ではΠの列をたどり、各引数の検査に使う定義域と最後の値域を必要な時点で具体化する。一括βでは定義本体の宇宙代入と引数の置換を同じ走査で行う。二度目の要求では従来の具体化と結果の保存が可能。共有の対象外の宇宙や再試行の従来経路はそのまま残す。
+- `app` は `cold` に関数適用の項を作る処理のコンパイル時特殊化を加える。生成処理の本体は共通で、ハッシュ衝突時の構造比較、一時項の世代、局所変数の範囲も同じコードを通る。
+
+第1段階で型検査を省略しない。定数の宇宙引数の個数と各引数のスコープを検査し、項の引数を先頭から順に検査する。定義の宇宙代入を呼び出し側の項に適用してはならない。途中でΠが見えなくなったら、そこまでの置換を反映して弱頭正規化し、以降は呼び出し側の式として扱う。置換結果が未生成であることを示す `missing` はキャッシュに格納しない。
+
+### 再現用の診断とテスト
+
+Linuxでリポジトリ直下から実行する。`PROBES` は独自51件を格納したディレクトリ、`LEANCHECKER` は固定Leanの `leanchecker`。GMPが標準パス以外の場合は `CPPFLAGS` と `LDLIBS` を設定する。
+
+```sh
+set -eu
+study=$PWD/experiments/universe-store
+python3 "$study/verify_specialization.py" "$LEANCHECKER" ./scopecheck-prefix-trial \
+    ./scopecheck-prefix-app "$PROBES/dependent-telescope-valid.ndjson"
+work=$(mktemp -d)
+git archive a72684b | tar -x -C "$work"
+cd "$work"
+for name in layout dual shared group both trial cold app; do
+    git apply --no-index "$study/$name.patch"
+done
+g++ -std=c++20 -O1 -fsanitize=undefined -fno-sanitize-recover=all -DSCOPECHECK_GMP \
+    -I. ${CPPFLAGS:-} "$study/cold_probe.cpp" ${LDLIBS:--lgmpxx -lgmp} -o cold-probe
+./cold-probe
+git apply --no-index "$study/trial-counts.patch"
+g++ -std=c++20 -O2 -DSCOPECHECK_GMP -DSCOPECHECK_ARENA \
+    ${CPPFLAGS:-} main.cpp ${LDLIBS:--lgmpxx -lgmp} -o count-allocations
+SCOPECHECK_BINARY="$PWD/count-allocations" sh run-arena.sh "$IN"
+```
+
+`trial-counts.patch` は `trial` と `app` の両方に適用できる。基準の計数には上の差分列を `trial` で止め、`cold-probe` を省略する。宣言検査中に実際に追加した一時項を数え、そのうち宇宙代入の処理中に追加した項を別に記録する。再帰的な呼び出しは重複計数しない。融合処理の最終出力は全一時項の数に含む。失敗した試行も集計する。計数用バイナリのCPU秒を速度比較には使わない。
+
 ## 簡約で現れたラムダへの一括代入
 
 ID共有版を土台に、3段階の実験を行った。以下は最後の構成の作成例。オプションを省略すると領域変更版のままになる。

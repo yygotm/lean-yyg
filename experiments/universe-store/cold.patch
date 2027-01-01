@@ -1,0 +1,135 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -459,7 +459,7 @@
+         batch_calls.resize(size_t{1} << bits);
+     }
+     SCOPE_OPTION(measure_batch_calls, false, false);
+-    SCOPE_OPTION(memoize_fused_open, false, false);
++    SCOPE_OPTION(memoize_fused_open, false, true);
+     SCOPE_OPTION(trim_batch_open, false, false);
+     SCOPE_OPTION(batch_infer_application, false, true);
+     bool batch_binders = false;
+@@ -2504,6 +2504,7 @@
+         persistent_args+=saved_args.size();
+         saved_args.clear();
+     }
++    template<bool defer>
+     Id instantiate_root(Id id, const std::vector<Id>& params, Id start, unsigned depth) {
+         ++root_calls;
+         Id n=params.size(), key=id*2654435761u;
+@@ -2524,6 +2525,9 @@
+         auto& slot=published[index];
+         if (!slot.epoch || slot.key!=k) {
+             slot={k,epoch};
++            // A cold root has no stored specialization. The caller may
++            // consume its components directly instead of building it.
++            if constexpr (defer) return missing;
+             return instantiate_uncached(id,params,start,depth);
+         }
+         if (slot.result!=missing) {
+@@ -2544,7 +2548,7 @@
+         return r;
+     }
+
+-    template<bool root=true>
++    template<bool root=true, bool defer=false>
+     Id instantiate(Id id, const std::vector<Id>& params, Id start, unsigned depth) {
+         SCOPE_TERM_ROLE(Substitute);
+         if (params.empty()) return id;
+@@ -2558,7 +2562,8 @@
+             return slot.result;
+         }
+         cache_event(Cache::Specialization, false, slot.epoch == epoch);
+-        Id result = root ? instantiate_root(id, params, start, depth) : instantiate_uncached(id, params, start, depth);
++        Id result = root ? instantiate_root<defer>(id, params, start, depth) : instantiate_uncached(id, params, start, depth);
++        if constexpr (defer) if (result == missing) return missing;
+         slot = {params.data(), epoch, id, start, result};
+         return result;
+     }
+@@ -4352,6 +4357,15 @@
+         check_type(arg, fn_type.a, depth);
+         return open_at(OpenSite::Apply, fn_type.b, arg, depth);
+     }
++    // Substitute only into the declaration, never into the caller's arguments.
++    // Each traversal gets a fresh stamp for its cutoff-sensitive DAG cache.
++    Id open_specialized(Id body, const Decl& d, Id start, std::span<const Id> args, unsigned depth) {
++        if (args.empty() || !terms[body].loose)
++            return instantiate<false>(body, d.params, start, depth);
++        BatchVisitCounter measure(*this);
++        begin_batch_open();
++        return specialize_and_open(body, d.params, start, args, 0, depth);
++    }
+     Id infer_application_telescope(Id id, unsigned depth) {
+         std::array<Id, 24> spine;
+         size_t count = 0;
+@@ -4370,7 +4384,20 @@
+         }
+         if (count < 3) return missing;
+         for (size_t i = 1; i < count; ++i) step(depth, Work::Infer);
+-        if (cursor_type == missing) cursor_type = infer(head, depth + 1);
++        const Decl* delayed = nullptr;
++        const auto fn = terms[head];
++        if (cursor_type == missing && fn.op == Op::Const && fn.c && batch_checked_application &&
++            !iterative_substitution && !in_deferred_body) {
++            // Same arity and universe checks as infer_uncached(Const).
++            step(depth + 1, Work::Infer);
++            const auto& d = constant(fn);
++            for (Id j = 0; j < fn.c; ++j) validate_level(arguments[fn.b + j], depth + 2);
++            cursor_type = instantiate<true,true>(d.type, d.params, fn.b, depth + 2);
++            if (cursor_type == missing) {
++                delayed = &d;
++                cursor_type = d.type;
++            }
++        } else if (cursor_type == missing) cursor_type = infer(head, depth + 1);
+
+         std::array<Id, 24> arguments;
+         size_t applied = 0;
+@@ -4378,6 +4405,9 @@
+         // the result is required. Extra outer arguments do not occur there.
+         auto materialize = [&](Id expression) {
+             size_t keep = std::min<size_t>(applied, terms[expression].loose);
++            if (delayed && terms[expression].polymorphic)
++                return open_specialized(expression, *delayed, fn.b,
++                                        std::span(arguments).subspan(applied - keep, keep), depth + 1);
+             if (keep == 0) return expression;
+             auto values = std::span(arguments).subspan(applied - keep, keep);
+             if (keep == 1) return open_at(OpenSite::Apply, expression, values.front(), depth + 1);
+@@ -4387,6 +4417,8 @@
+             auto binder = terms[cursor_type];
+             if (binder.op != Op::Pi) {
+                 binder = application_telescope(materialize(cursor_type), depth + 1);
++                // The exposed Pi is now in the caller's universe scope.
++                delayed = nullptr;
+                 applied = 0;
+             }
+             Id argument = spine[i - 1];
+--- a/inductive.hpp
++++ b/inductive.hpp
+@@ -1018,7 +1018,17 @@
+             ++simultaneous_beta;
+             return result;
+         }
+-        body = instantiate(body, definition->params, term.b, depth + 1);
++        if (batch_checked_application && !iterative_substitution && !in_deferred_body &&
++            terms[body].polymorphic && terms[body].loose) {
++            Id concrete = instantiate<true,true>(body, definition->params, term.b, depth + 1);
++            if (concrete == missing) {
++                Id result = open_specialized(body, *definition, term.b, spine_arguments.first(consumed), depth + 1);
++                for (Id arg : spine_arguments.subspan(consumed)) result = apply(result, arg);
++                ++simultaneous_beta;
++                return result;
++            }
++            body = concrete;
++        } else body = instantiate(body, definition->params, term.b, depth + 1);
+     }
+     Id result = missing;
+     if (beta_closures) {
+@@ -1155,7 +1165,7 @@
+     SCOPE_TERM_ROLE(Substitute);
+     auto item = terms[id];
+     if (!item.polymorphic) return open_batch_term(id, values, cutoff, depth);
+-    if (item.loose <= cutoff) return instantiate(id, params, universe_start, depth);
++    if (item.loose <= cutoff) return instantiate<false>(id, params, universe_start, depth);
+     if (memoize_fused_open) return cached_batch_open(id, cutoff, true, [&] {
+         return specialize_and_open_uncached(id, params, universe_start, values, cutoff, depth);
+     });

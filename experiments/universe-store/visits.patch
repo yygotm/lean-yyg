@@ -167,9 +167,7 @@
          if (!measure_open_sites) return open(id, replacement, 0, depth);
          constexpr auto work = static_cast<size_t>(Work::Open);
          uint64_t before = measured_steps[work];
-@@ -2546,6 +2517,7 @@
-
-     template<bool root=true>
+@@ -2548,4 +2519,5 @@
      Id instantiate(Id id, const std::vector<Id>& params, Id start, unsigned depth) {
 +        Visits::Source visit_site(terms,6);
          SCOPE_TERM_ROLE(Substitute);
@@ -191,9 +189,7 @@
                          Id reduced = open_many(terms[head].b, std::span(p.values).first(p.count), depth + 1);
                          if (cancel_whnf) return interrupted_whnf(id);
                          id = reduced;
-@@ -4353,6 +4327,7 @@
-         return open_at(OpenSite::Apply, fn_type.b, arg, depth);
-     }
+@@ -4355,4 +4329,5 @@
      Id infer_application_telescope(Id id, unsigned depth) {
 +        Visits::Source visit_site(terms,10);
          std::array<Id, 24> spine;

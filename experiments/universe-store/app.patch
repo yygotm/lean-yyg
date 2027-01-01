@@ -1,0 +1,18 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -1555,6 +1555,15 @@
+     }
+
+     Id make(Op op, Id a = 0, Id b = 0, Id c = 0) {
++        if (op == Op::App) return make_node<true>(Op::App, a, b, 0);
++        return make_node<false>(op, a, b, c);
++    }
++
++    // Specialize the dominant binary case without duplicating the
++    // structural checks, allocation policy, or local-scope bookkeeping.
++    template<bool application>
++    Id make_node(Op op, Id a, Id b, Id c) {
++        if constexpr (application) op = Op::App;
+         SCOPE_TERM_ROLE(Other);
+         if (op == Op::App) c = terms[a].op == Op::App ? terms[a].c : a;
+         Temporary* slot = nullptr;

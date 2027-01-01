@@ -1,0 +1,26 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -1166,3 +1166,7 @@
+     }
++    bool counting_universes = false;
++    uint64_t universe_allocations = 0, scratch_allocations = 0;
+     void finish() const {
++        std::cerr << "universe_allocations=" << universe_allocations
++                  << " scratch_allocations=" << scratch_allocations << std::endl;
+         std::cerr<<"groups="<<prefix_groups<<" trial calls="<<root_calls<<" stable="<<stable_calls<<" hits="<<root_hits<<" work="<<root_saved<<" promotions="<<promotions<<" terms="<<((1u<<28)-terms.bottom)<<" levels="<<((1u<<24)-levels.bottom)<<" args="<<persistent_args<<"\n";
+@@ -1637,2 +1641,6 @@
+ #endif
++        if (in_declaration) {
++            ++scratch_allocations;
++            universe_allocations += counting_universes;
++        }
+         if (slot) *slot = {epoch, id};
+@@ -2548,2 +2556,8 @@
+     Id instantiate(Id id, const std::vector<Id>& params, Id start, unsigned depth) {
++        struct Restore {
++            bool& flag;
++            bool old;
++            ~Restore() { flag = old; }
++        } restore{counting_universes, counting_universes};
++        counting_universes = true;
+         SCOPE_TERM_ROLE(Substitute);

@@ -8,14 +8,19 @@ import sys
 import tempfile
 
 
+PREFIXES = ("group", "both", "trial", "cold", "app")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--probes", type=Path, nargs=2, required=True, metavar=("DIRECTORY", "REPORT"))
     parser.add_argument("--shared-ids", action="store_true",
                         help="Index immutable nodes and reuse successful universe substitutions")
-    parser.add_argument("--prefix", choices=["group", "both", "trial"],
+    parser.add_argument("--prefix", choices=PREFIXES,
                         help="Build on shared IDs. group batches exposed lambdas, both also "
-                             "specializes checked codomains, trial also batches on sequential retries")
+                             "specializes checked codomains, trial also batches on sequential retries, "
+                             "cold also fuses first-use universe and binder substitutions, "
+                             "app also specializes application node construction")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if sys.platform != "linux":
@@ -40,10 +45,16 @@ def main():
         if args.shared_ids or args.prefix:
             patches.extend(["dual.patch", "shared.patch"])
         if args.prefix:
-            for name in ("group", "both", "trial"):
+            for name in PREFIXES:
                 patches.append(f"{name}.patch")
                 if name == args.prefix:
                     break
+        if "cold.patch" in patches:
+            # The new patch also edits inductive.hpp. Normalize the private
+            # copies so it applies to both LF and CRLF checkouts.
+            for name in ("kernel.hpp", "inductive.hpp"):
+                source = work / name
+                source.write_bytes(source.read_bytes().replace(b"\r\n", b"\n"))
         for patch in patches:
             subprocess.run(["git", "apply", "--no-index", study / patch],
                            cwd=work, check=True)
