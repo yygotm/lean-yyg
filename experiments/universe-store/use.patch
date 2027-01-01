@@ -1,0 +1,173 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -229,2 +229,3 @@
+ };
++#include "term_use.hpp"
+ class Kernel {
+@@ -282,3 +283,3 @@
+ #else
+-    DualArena<Expr,1u<<28,1u<<26> terms;
++    TermUse terms;
+ #endif
+@@ -1167,2 +1168,3 @@
+     void finish() const {
++        terms.report();
+         std::cerr<<"manifest thm="<<theorem_skips<<" saturated="<<saturated_skips<<"\n";
+@@ -1236,2 +1238,3 @@
+ #endif
++        terms.start_use();
+         source_terms = terms.size();
+@@ -1243,2 +1246,3 @@
+     void end_declaration(Scratch saved) {
++        terms.finish_use();
+ #ifdef SCOPECHECK_NODE_PROFILE
+@@ -1569,2 +1573,3 @@
+     Id make_node(Op op, Id a, Id b, Id c) {
++        TermUse::Scope auditMake(terms.building,true);
+         if constexpr (application) op = Op::App;
+@@ -1575,2 +1580,3 @@
+             Id key = (a * 2654435761u) ^ (b * 2246822519u) ^ (c * 3266489917u) ^ (static_cast<Id>(op) * 668265263u);
++            terms.child_keys(op,a,b,c);
+             slot = &cache_slot(temporary_cache, wide_temporary, key);
+@@ -1647,2 +1653,3 @@
+         terms.emplace_back(op, loose, poly, a, b, c);
++        if (in_declaration) terms.created(id);
+ #ifdef SCOPECHECK_NODE_PROFILE
+@@ -1902,2 +1909,4 @@
+     Id execute_plan(const Plan& p,std::span<const Id> args) {
++        TermUse::Scope auditScope(terms.maker, TermUse::Program);
++        terms.cache(p.term); for (auto v : args) terms.cache(v);
+         auto& old=previous[(p.term*2654435761u)>>18];
+@@ -1948,2 +1957,3 @@
+         auto args=values.last(n);
++        terms.cache(root);
+         auto& p=plans[(root*2654435761u)>>16];
+@@ -2080,2 +2090,3 @@
+         auto* table = batch_open_cache_bits == 12 ? batch_open_cache.data() : wide_batch_open_cache.data();
++        terms.cache(id);
+         auto& slot = table[key >> (32 - batch_open_cache_bits)];
+@@ -2317,2 +2328,3 @@
+     Id lift(Id id, Id cutoff, Id amount, unsigned depth) {
++        TermUse::Scope auditScope(terms.maker, TermUse::Shift);
+         SCOPE_TERM_ROLE(Substitute);
+@@ -2370,2 +2382,3 @@
+     Id open(Id id, Id replacement, Id cutoff, unsigned depth) {
++        TermUse::Scope auditScope(terms.maker, TermUse::Single);
+         SCOPE_TERM_ROLE(Substitute);
+@@ -2377,2 +2390,3 @@
+         auto key = (id * 2654435761u) ^ (replacement * 2246822519u) ^ (cutoff * 3266489917u);
++        terms.cache(id); terms.cache(replacement);
+         auto* slot = &cache_slot(open_cache, wide_open, key);
+@@ -2524,2 +2538,3 @@
+         Id key = (id * 2654435761u) ^ (variable * 2246822519u) ^ (cutoff * 3266489917u);
++        terms.cache(id); terms.cache(variable);
+         auto& slot = close_cache[key >> 16];
+@@ -2718,2 +2733,3 @@
+     Id instantiate(Id id, const std::vector<Id>& params, Id start, unsigned depth) {
++        TermUse::Scope auditScope(terms.maker, TermUse::Universe);
+         SCOPE_TERM_ROLE(Substitute);
+@@ -2723,2 +2739,3 @@
+         auto key = (id * 2654435761u) ^ (start * 2246822519u);
++        terms.cache(id);
+         auto& slot = universe_cache[key >> universe_shift];
+@@ -3090,5 +3107,6 @@
+     Id whnf(Id id, unsigned depth, bool delta, bool hold = false) {
++        TermUse::Scope auditScope(terms.caller, TermUse::Whnf);
+         SCOPE_TERM_ROLE(Inspect);
+         if (cancel_whnf) return interrupted_whnf(id);
+-        auto op = terms[id].op;
++        auto op = terms.shell(id).op;
+         if (op != Op::App && op != Op::Let && op != Op::Proj && !(delta && op == Op::Const)) return id;
+@@ -3104,2 +3122,3 @@
+         Id mode = static_cast<Id>(delta) + 2u * hold;
++        terms.cache(id);
+         auto& slot = cache_slot(normal_cache, wide_normal, id * 2654435761u, mode);
+@@ -3169,2 +3188,3 @@
+         Id mode = static_cast<Id>(delta) + 2u * hold;
++        terms.cache(id);
+         auto& slot = cache_slot(normal_cache, wide_normal, id * 2654435761u, mode);
+@@ -3190,2 +3210,3 @@
+                 Id mode = path->mode;
++                terms.cache(id);
+                 auto& slot = cache_slot(normal_cache, wide_normal, id * 2654435761u, mode);
+@@ -3206,3 +3227,3 @@
+             if (cancel_whnf) return interrupted_whnf(id);
+-            auto e = terms[id];
++            auto e = terms.shell(id);
+             if (e.op == Op::Let) {
+@@ -3335,2 +3356,4 @@
+     bool compare(Id a, Id b, unsigned depth, bool proofs, bool delta) {
++        TermUse::Scope auditScope(terms.caller, TermUse::Compare);
++        terms.mark(a, TermUse::Pair); terms.mark(b, TermUse::Pair);
+         SCOPE_TERM_ROLE(Inspect);
+@@ -3499,2 +3522,3 @@
+         auto key = (left * 2654435761u) ^ (right * 2246822519u);
++        terms.cache(a); terms.cache(b);
+         auto& slot = cache_slot(equality_cache, wide_equality, key, mode);
+@@ -3543,2 +3567,3 @@
+     bool compare_uncached(Id a, Id b, unsigned depth, bool proofs, bool delta) {
++        terms.mark(a, TermUse::Deep); terms.mark(b, TermUse::Deep);
+         step(depth, Work::Defeq);
+@@ -3634,5 +3659,10 @@
+             case Op::App: {
+-                if (compare_application_prefix(x.a, y.a, depth + 1, proofs, delta) &&
+-                    ((x.b != y.b && proofs && known_proof_argument(x.b)) ||
+-                     compare(x.b, y.b, depth + 1, proofs, delta))) return true;
++                if (compare_application_prefix(x.a, y.a, depth + 1, proofs, delta)) {
++                    if (x.b != y.b && proofs && known_proof_argument(x.b)) return true;
++                    if (!spine_expired) {
++                        terms.mark(a,TermUse::Both);
++                        terms.mark(b,TermUse::Both);
++                    }
++                    if (compare(x.b, y.b, depth + 1, proofs, delta)) return true;
++                }
+                 break;
+@@ -4159,2 +4189,4 @@
+     void check_type(Id term, Id expected, unsigned depth) {
++        TermUse::Scope auditScope(terms.caller, TermUse::CheckType);
++        terms.mark(term,TermUse::Type); terms.mark(expected,TermUse::Type);
+         SCOPE_TERM_ROLE(Inspect);
+@@ -4407,2 +4439,3 @@
+         Id key = id * 2654435761u;
++        terms.cache(id);
+         const auto& verified = inference_cache[key >> inference_shift];
+@@ -4421,2 +4454,4 @@
+     Id infer_checked_term(Id id, unsigned depth) {
++        TermUse::Scope auditScope(terms.caller, TermUse::Checked);
++        terms.mark(id,TermUse::Type);
+         SCOPE_TERM_ROLE(Inspect);
+@@ -4477,2 +4512,4 @@
+     Id infer(Id id, unsigned depth) {
++        TermUse::Scope auditScope(terms.caller, TermUse::Infer);
++        terms.mark(id,TermUse::Type);
+         SCOPE_TERM_ROLE(Inspect);
+@@ -4490,2 +4527,3 @@
+         }
++        terms.cache(id);
+         auto& slot = inference_cache[(id * 2654435761u) >> inference_shift];
+@@ -4587,2 +4625,3 @@
+         while (terms[head].op == Op::App) {
++            terms.cache(head);
+             const auto& cached = inference_cache[(head * 2654435761u) >> inference_shift];
+@@ -4660,2 +4699,3 @@
+                 if (memoize_inference && terms[cursor].loose == 0) {
++                    terms.cache(cursor);
+                     const auto& slot = inference_cache[(cursor * 2654435761u) >> inference_shift];
+--- a/inductive.hpp
++++ b/inductive.hpp
+@@ -1164,2 +1164,3 @@
+                                      std::span<const Id> values, Id cutoff, unsigned depth) {
++        TermUse::Scope auditScope(terms.maker, TermUse::Fused);
+     SCOPE_TERM_ROLE(Substitute);
+@@ -1194,2 +1195,3 @@
+ inline Id Kernel::open_many(Id id, std::span<const Id> values, unsigned depth) {
++        TermUse::Scope auditScope(terms.maker, TermUse::Batch);
+     SCOPE_TERM_ROLE(Substitute);
+@@ -1213,2 +1215,3 @@
+     const auto key = values.last(count);
++    terms.cache(id); for (auto v : key) terms.cache(v);
+     Id hash = id * 2654435761u;
+@@ -1245,2 +1248,3 @@
+ inline Id Kernel::open_batch_term(Id id, std::span<const Id> values, Id cutoff, unsigned depth) {
++        TermUse::Scope auditScope(terms.maker, TermUse::Batch);
+     SCOPE_TERM_ROLE(Substitute);
