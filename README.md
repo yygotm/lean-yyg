@@ -5,9 +5,18 @@ Lean 4 の NDJSON エクスポートを検査する、独立した C++20 チェ�
 
 ## 採点対象の検査状況
 
-[`a78b199` の入力別の判定と停止理由](COVERAGE.md) に、小規模493件のうち `9b85914` が保留した93件と、セット外の正例10件を掲載した。判定基準を公式デプロイ `cb9adefe` に固定した。
+2027/1/1、[深さ1,024の実験用比較基準](experiments/depth-comparison/README.md)で、公式デプロイ `cb9adefe` の採点対象503件をLinuxで全件実行した。**期待判定と一致419件、保留84件、誤受理・誤拒否・未実行は各0件。** 全入力のバイト数とSHA-256を公式記録と照合した。[503件の判定表](experiments/depth-comparison/matrix.tsv)を参照。公式順位は未取得で、通常ビルドは変更していない。
 
-2027/1/1のローカル検査では、採点対象503件のうち417件が期待判定に一致、85件が保留、1件が未実行。誤受理・誤拒否は各0件。ReachabilityとConLecheは作業量上限に達し、Navier–Stokes/Eulerは固定版の入力生成が未完了。公式順位は未取得。
+| 対象 | 受理 | 拒否 | 保留 |
+|---|---:|---:|---:|
+| 正例268件 | 253 | 0 | 15 |
+| 反例235件 | 0 | 166 | 69 |
+
+小規模493件に含まれない正例10件のうち、Mathlibを含む7件を受理。ConLeche、Reachability、Navier–Stokes/Eulerは作業量上限で保留。判定自由の12件は集計に含めない。
+
+### リテラル検査を追加した版の記録
+
+[`a78b199` の入力別の判定と停止理由](COVERAGE.md) に、小規模493件のうち `9b85914` が保留した93件と、セット外の正例10件を掲載した。
 
 `Nat` や `String` の宣言にリテラルの必須条件と矛盾する点がある場合、そのリテラルの型検査で拒否する。自然数では通常の定義や公理、宇宙・パラメータ・添字、コンストラクタの数・順序・名前・フィールド数などを調べる。文字列では空の型やフィールドのない単一コンストラクタを検出する。必要な署名を確認できないだけの場合は保留を維持する。
 
@@ -896,7 +905,7 @@ con-lecheの公式SHA-256は `18657ec210a349c4d817057beba0a827c10dcb23c500e79787
 
 同じcon-leche依存閉包（SHA-256 `0f055ebd9fd7dc9c1a02c619a4ad38b33f8a87eb24c86b7e11c3241e55ecb4c7`）の診断用再プレイを64M workで行うと、停止宣言の検査は一括βと逐次βの両方で受理した。一括βでは一括代入23,673,947 work、WHNF 5,297,357 work、ι簡約3,249,587 workだった。検証済みリカーサの選ばれた枝だけを開く試作や、束縛環境を保持する有限Bool評価器も比較した。いずれも通常構成でのcon-leche全体受理は未確認。ログは `profile/window-diagnostics-clean/`、`profile/checked-minor-beta/`、`profile/closed-boolean-vm-port/`。
 
-Navier–Stokes/Eulerの入力は `f9e8bc5b38b6e212696e8a30e3e91517af887bbd` とLean `v4.34.0-rc2` に固定した。単一コア・アイドル優先度の継続ビルドは2027/1/1 00:39 JSTまでに `Euler.LpSmoothJetField` を生成した。公式輸出の起点 `NavierStokes.Arena` は未生成で、公式SHA-256の照合とScopecheckの判定は未実施。中間の `.olean` とログは外付けSSDの `profile/arena-extra-cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/` に保存した。[公式Navier–Stokes/Eulerテスト](https://arena.lean-lang.org/test/navier-stokes-euler/)
+2027/1/1、[公式Navier–Stokes/Eulerテスト](https://arena.lean-lang.org/test/navier-stokes-euler/)の入力を生成し、公式ハッシュが一致した。深さ1,024の比較基準は20,448,841行目の `EulerMeanVariationalInverse.StrongMeanEvolution` で作業量上限に達した。[入力と検査の記録](experiments/depth-comparison/README.md#採点対象503件)を参照。
 
 ### 全体の失敗試行と代表入力
 

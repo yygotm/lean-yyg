@@ -32,7 +32,7 @@
 
 削減した98,218,613,416 Irの86.53%はKernel::check内だった。上記以外の部分は読み取り専用の測定と範囲が異なる。新構成でもこの部分だけで[固定した公式首位](../../README.md#上位実装との比較)の全体33,442,591,389命令を数値上超えている。公式値はハードウェア命令数で、Callgrind Irとの比は参考値に限る。同方式のdoppioに並ぶには、他の費用が変わらなければKernel::checkに使えるのは51,769,893,992 Ir。新構成の自己Ir上位はopen_batch_uncachedの再帰側16.49%、planned_open 11.08%、whnf_uncachedの再帰側8.33%だった。
 
-小規模493件は正例246受理・12保留、反例166拒否・69保留。誤受理・誤拒否・エラー・時間切れ各0件（1件180秒）。512・16,384から変わったのは `good/perf/args-before-unfold` と `good/perf/shared-subterm` の保留から受理のみ。採点対象503件をこの構成で網羅してはいない。
+小規模493件は正例246受理・12保留、反例166拒否・69保留。誤受理・誤拒否・エラー・時間切れ各0件（1件180秒）。512・16,384から変わったのは `good/perf/args-before-unfold` と `good/perf/shared-subterm` の保留から受理のみ。採点対象503件の結果は[全件集計](#採点対象503件)を参照。
 
 独自51件は26受理・7拒否・18保留、証明引数の対照24件は10受理・3拒否・11保留で、深さ1,024で先行比較4,096と16,384の判定が一致。確定した判定は固定Leanの記録に一致。リテラルの矛盾10件をArenaの期待どおり拒否し、修正対照21件を固定Leanと共に受理した。
 
@@ -127,4 +127,38 @@ bash "$study/fields.sh" "$work/deep" "$work/fields" "$PROBES" "$REPORT" "$LEAN_B
 
 ```bash
 bash "$study/shapes.sh" "$work/fields/path" "$work/field-trace" "$IN" "$sample" 16384
+```
+
+## 採点対象503件
+
+2027/1/1。上記の深さ1,024の実行ファイルと同じSHA-256、同じ実行時オプションで[公式の採点対象](https://github.com/leanprover/lean-kernel-arena/tree/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/tests)をローカルで全件実行した。独立した各実行の終了値を集計し、入力のサイズとSHA-256を固定した公式結果JSONに照合した。判定自由の12件は除外。公式実行環境での提出結果とは区別する。
+
+| 入力 | 正例受理 | 反例拒否 | 正例保留 | 反例保留 |
+|---|---:|---:|---:|---:|
+| 小規模493件 | 246 | 166 | 12 | 69 |
+| その他10件 | 7 | 0 | 3 | 0 |
+| 合計503件 | 253 | 166 | 15 | 69 |
+
+[判定表](matrix.tsv)は全503件の期待判定、実際の判定、公式行数、入力SHA-256を含む。期待判定と一致したのは419件。誤受理、誤拒否、時間切れ、実行エラー、未実行は各0件。保留84件は正判定に数えない。小規模セット外で受理した7件はInit、Std、Mathlib、Cedar、CSLib、perf/grind-ring-5、perf/unit-like-eta-fail。残り3件はすべてkernel work limitで終了値2。
+
+| 入力 | 停止行 | 種類 | 最初に止まった宣言 |
+|---|---:|---|---|
+| ConLeche | 3,798,263 | 定理 | `ConLeche.Frontend.scanBinderInfo_agrees` |
+| Reachability | 338,706 | 定理 | `Bench.Arena.path_reachable._proof_1` |
+| Navier–Stokes/Euler | 20,448,841 | 帰納型 | `EulerMeanVariationalInverse.StrongMeanEvolution` |
+
+Navier–Stokes/Eulerは `f9e8bc5b38b6e212696e8a30e3e91517af887bbd`、Lean 4.34.0-rc2、lean4export 3.1.0（`cd26dd8cde59abdaac66874e05bbfd4131d8452b`）。Linuxの専用ディレクトリで既存の中間生成物を利用して `lake build NavierStokes.Arena` を完了した。公式の4宣言から依存閉包を生成し、28,569,038行、1,559,685,706バイト、SHA-256 `632943fca6795d48bc13e703aabfaef39931f9445f1275d2150a44f4de7b55e6` の一致を確認して検査に渡した。検査はuser 28.78秒、sys 0.68秒、経過29.47秒、最大RSS 1,038,140 KiB。保留までの時間であり、完走時間には使えない。
+
+```bash
+lake env "$LEAN4EXPORT" NavierStokes.Arena -- \
+  NavierStokes.Comparator.navier_stokes_breakdown_R3 \
+  NavierStokes.Comparator.navier_stokes_breakdown_periodic \
+  Euler.euler_breakdown_R3 Euler.exists_compact_smooth_euler_singularity > navier.ndjson
+sha256sum navier.ndjson
+```
+
+[集計スクリプト](score.py)は検査器の外で実行する。Python 3.11以降。引数は固定した公式結果JSON、493件の入力ディレクトリ、上記のfilewise出力、残る10件の結果TSV。結果TSVはヘッダなし、各行が公式テスト名・入力ファイルのパス・終了値のタブ区切り。検査中は判定表も期待ハッシュも参照しない。
+
+```bash
+python3 "$study/score.py" "$RESULTS_JSON" "$CORPUS" corpus.json extra.tsv > matrix.tsv
 ```
