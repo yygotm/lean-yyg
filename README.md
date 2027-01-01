@@ -23,6 +23,8 @@ python3 verify_literal_conflicts.py ./scopecheck-arena "$LEANCHECKER" "$CORPUS/b
 
 ## 上位実装との比較
 
+2027/1/1の[型照合の費用分析](experiments/conversion-cost/README.md)で、先行比較の上限を4,096から16,384に変えると全Mathlibの宣言本体の総workが2.94%減った。全820,355宣言を受理し、小規模493件の判定を維持。中規模24定理の依存閉包で検査込みのIrは2.57%減り、6位doppioとの差は8.20倍から7.99倍になった。全体の検査込みIrは未測定。標準の上限は維持し、16,384は実験用の比較候補に残す。
+
 **2027/1/1、[適用行の読み取りと式登録を統合した実験版](experiments/record-reader/README.md)で、全Mathlibの読み取りだけのIrが23.10%減った。** 検査を有効にして820,355宣言を受理し、小規模493件の判定を維持した。中規模24定理の依存閉包では、検査込みのIrが1.67%減り、6位doppioとの差が8.33倍から8.20倍になった。新方式の検査込み全MathlibのIrは未測定。
 
 **2027/1/1、型推論と型変換を統合した `joint` は採用見送り。** 固定Mathlib全820,355宣言を受理し、小規模493件の判定を維持したが、全体Irは `manifest` から3.05%増えた。6位doppioと同じCallgrindで測ると差は10.66倍から10.98倍に広がった。[全体の内訳と検査結果](experiments/universe-store/README.md#全体での採否)を参照。公式順位は未取得。
