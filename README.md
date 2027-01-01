@@ -5,6 +5,17 @@ Lean 4 の NDJSON エクスポートを検査する、独立した C++20 チェ�
 
 **ayu** の通常ビルドは `make -j1`、実行は `./ayu export.ndjson`。Arena向けは `make -j1 ayu-arena` で作成し、`AYU_BINARY=./ayu-arena sh run-arena.sh export.ndjson` で起動する。旧ビルドターゲットと `SCOPECHECK_BINARY` も互換用に残し、両方の変数が設定された場合は `AYU_BINARY` を優先する。改名前の計測値、実行ファイルのハッシュとログの保存先は当時の記録。
 
+## 最適化版 ayu
+
+2027/1/1、[ラムダとΠ型の読み取りを追加した実験版](experiments/rigid-heads/branch-and-reader.md)で全Mathlibを受理し、公式503件の判定を維持した。同一コアで0節版の912,459,428,514命令から **908,415,477,879命令（0.443%減）**。読み取り単体は7.21%減。下記の公式公表値との比は1位の27.16倍、10位の5.08倍。公式未提出。標準ビルドとは別にLinuxで次のように作れる。実測のPGO設定は[再現手順](experiments/rigid-heads/branch-and-reader.md#linuxでの再現)を参照。
+
+```bash
+unset AYU_BINARY SCOPECHECK_BINARY
+mkdir -p build
+bash experiments/rigid-heads/build.sh ayu "$PWD/build/ayu-test"
+bash "$PWD/build/ayu-test/ayu.sh" "$INPUT"
+```
+
 ## 採点対象の検査状況
 
 2027/1/1、[分岐を選択し、一括代入のメモ化を最初から行う実験版selector（0節）](experiments/rigid-heads/selector.md)で、公式デプロイ `cb9adefe` の採点対象503件をLinuxで全件実行した。**期待判定と一致424件、保留79件、誤受理・誤拒否・未実行は各0件。** 全入力のバイト数とSHA-256を公式記録と照合した。[503件の判定表](experiments/rigid-heads/frames-matrix.tsv)と[ビルド手順](experiments/rigid-heads/selector.md#linuxでの0節版)を公開した。標準ビルドは変更していない。公式順位は未取得。

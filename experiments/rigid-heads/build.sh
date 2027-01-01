@@ -2,11 +2,11 @@
 # Assemble one independent checker in a fresh directory and compile only once.
 set -euo pipefail
 if [[ $(uname -s) != Linux ]] || (( $# != 2 && $# != 4 )); then
-    echo 'usage (Linux): bash build.sh {early|marked|frames|selector} NEW_DIR [PROBES REPORT]' >&2
+    echo 'usage (Linux): bash build.sh {early|marked|frames|selector|ayu} NEW_DIR [PROBES REPORT]' >&2
     exit 2
 fi
 tag=$1
-case "$tag" in early|marked|frames|selector) ;; *) exit 2;; esac
+case "$tag" in early|marked|frames|selector|ayu) ;; *) exit 2;; esac
 grep -qw ssse3 /proc/cpuinfo || { echo 'SSSE3 required' >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 study=$(dirname "$here")
@@ -35,7 +35,8 @@ if [[ $tag != early ]]; then
     python3 "$here/rigid.py"
     python3 "$here/marked.py"
     if [[ $tag != marked ]]; then python3 "$here/frames.py"; fi
-    if [[ $tag == selector ]]; then python3 "$here/selector.py"; fi
+    if [[ $tag == selector || $tag == ayu ]]; then python3 "$here/selector.py"; fi
+    if [[ $tag == ayu ]]; then python3 "$here/binder-reader.py"; fi
 fi
 ulimit -s 8192
 export CPPFLAGS="${CPPFLAGS:-} -mssse3" TMPDIR="$out"
@@ -50,4 +51,8 @@ sed "s/--spine-work=4096/--bounded-spine-search --spine-work=16384/;s|/ayu\"|/$t
     run-arena.sh > "$out/$tag.sh"
 grep -q -- "--spine-work=16384" "$out/$tag.sh"
 grep -q -- "/$tag\"" "$out/$tag.sh"
+if [[ $tag == ayu ]]; then
+    sed -i 's/--batch-open-after=64 /--batch-open-after=0 /' "$out/$tag.sh"
+    grep -q -- '--batch-open-after=0 ' "$out/$tag.sh"
+fi
 sha256sum "$out/$tag"

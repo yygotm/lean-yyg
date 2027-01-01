@@ -2,7 +2,7 @@
 
 2027/1/1。比較基準は [early](../conversion-paths/README.md)。全構成にSSSE3の読み取り、深さ1,024、先行比較16,384、GMP、適用の代入命令列が入る。実験は標準ビルドから分離した。
 
-[単独ビルドと分岐選択版selectorの計測](selector.md) · [全体のハードウェア命令数](hardware.md) · [一括代入の結果の利用状況](demand.md)。build.shでearly、marked、frames、selectorのいずれかを中間ビルドなしで作れる。
+[単独ビルドと分岐選択版selectorの計測](selector.md) · [全体のハードウェア命令数](hardware.md) · [一括代入の結果の利用状況](demand.md)。[分岐の実験と束縛レコードの処理](branch-and-reader.md)。build.shでearly、marked、frames、selector、ayuのいずれかを中間ビルドなしで作れる。
 
 ## 判定
 
