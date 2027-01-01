@@ -7,7 +7,7 @@ if [ "$#" -ne 1 ]; then
 fi
 
 input=$1
-checker=${SCOPECHECK_BINARY:-"$(dirname -- "$0")/scopecheck"}
+checker=${AYU_BINARY:-${SCOPECHECK_BINARY:-"$(dirname -- "$0")/ayu"}}
 exec "$checker" --legacy-inductives --retry-iterative-declaration \
     --wide-caches --wide-cache-bits=20 --cache-failed-equalities --work-budget=8000000 \
     --infer-cache-bits=16 --universe-cache-bits=16 \

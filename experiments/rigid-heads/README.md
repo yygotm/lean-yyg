@@ -39,7 +39,7 @@ framesでは perf/args-before-unfold-tree、perf/beta-ladder、perf/church-numer
 
 ## 命令数の比較
 
-同じLinuxホストのCallgrind 3.26.0で読み込みから検査完了までを測った。ScopecheckはGCC 15.2.0と独自51件のPGO。比較には[固定6位doppioの公開実行ファイル](../universe-store/README.md#再現方法)を使用し、コードは参照していない。公式のハードウェア命令数との換算は行っていない。
+同じLinuxホストのCallgrind 3.26.0で読み込みから検査完了までを測った。ayuはGCC 15.2.0と独自51件のPGO。比較には[固定6位doppioの公開実行ファイル](../universe-store/README.md#再現方法)を使用し、コードは参照していない。公式のハードウェア命令数との換算は行っていない。
 
 | 入力 | early | rigid | marked | covered | frames | doppio |
 |---|---:|---:|---:|---:|---:|---:|

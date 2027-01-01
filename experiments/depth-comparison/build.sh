@@ -17,5 +17,5 @@ sed -i 's/static constexpr unsigned max_depth = 512;/static constexpr unsigned m
 export CPPFLAGS="${CPPFLAGS:-} -mssse3"
 python3 build_pgo.py --arena --output "$PWD/deep" --probes "$probes" "$report"
 sha256sum deep
-sed 's/--spine-work=4096/--bounded-spine-search --spine-work=16384/;s|/scopecheck"|/deep"|' run-arena.sh > deep.sh
+sed 's/--spine-work=4096/--bounded-spine-search --spine-work=16384/;s|/ayu"|/deep"|' run-arena.sh > deep.sh
 grep -q -- '--spine-work=16384' deep.sh

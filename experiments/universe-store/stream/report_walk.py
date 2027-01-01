@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read direct Scopecheck logs and verify the toggled Callgrind region totals."""
+"""Read direct ayu logs and verify the toggled Callgrind region totals."""
 from pathlib import Path
 import re
 import sys

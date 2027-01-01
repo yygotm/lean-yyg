@@ -41,5 +41,5 @@ def main():
                 or (not expected and (after.returncode!=0 or not used))):
                 raise ValueError((test,mask,expected,before.returncode,after.returncode,used,after.stderr[:160]))
             counts[expected,after.returncode,used]+=1
-    print('Lean, Scopecheck, observed path counter',counts)
+    print('Lean, ayu, observed path counter',counts)
 if __name__=='__main__': main()

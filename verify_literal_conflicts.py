@@ -19,7 +19,7 @@ def main():
     if platform.system() != "Linux":
         parser.error("Run on Linux.")
     wrapper = Path(__file__).resolve().with_name("run-arena.sh")
-    env = dict(os.environ, SCOPECHECK_BINARY=str(args.checker.resolve(strict=True)))
+    env = dict(os.environ, AYU_BINARY=str(args.checker.resolve(strict=True)))
     lean = args.leanchecker.resolve(strict=True)
     raw = Counter()
 

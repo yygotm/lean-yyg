@@ -30,16 +30,16 @@ def main():
         parser.error("Run on Linux.")
     study = Path(__file__).resolve().parent
     root = study.parents[1]
-    default = "scopecheck-shared" if args.shared_ids else "scopecheck-layout"
+    default = "ayu-shared" if args.shared_ids else "ayu-layout"
     if args.prefix:
-        default = f"scopecheck-prefix-{args.prefix}"
+        default = f"ayu-prefix-{args.prefix}"
     output = (args.output or Path(default)).resolve()
     probes = [path.resolve(strict=True) for path in args.probes]
     if output.exists():
         parser.error(f"output already exists: {output}")
 
     # Keep the production sources and Git index untouched.
-    with tempfile.TemporaryDirectory(prefix="scopecheck-layout-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="ayu-layout-") as tmp:
         work = Path(tmp)
         for path in [*root.glob("*.hpp"), root / "main.cpp", root / "build_pgo.py",
                      root / "run-arena.sh", root / "bench_fragment.py"]:

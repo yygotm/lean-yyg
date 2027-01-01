@@ -46,7 +46,7 @@ else
     ${CXX:-g++} $CPPFLAGS -DSCOPECHECK_ARENA -DSCOPECHECK_GMP -O3 -DNDEBUG \
         -std=c++20 main.cpp ${LDLIBS:--lgmpxx -lgmp} -o "$out/$tag"
 fi
-sed "s/--spine-work=4096/--bounded-spine-search --spine-work=16384/;s|/scopecheck\"|/$tag\"|" \
+sed "s/--spine-work=4096/--bounded-spine-search --spine-work=16384/;s|/ayu\"|/$tag\"|" \
     run-arena.sh > "$out/$tag.sh"
 grep -q -- "--spine-work=16384" "$out/$tag.sh"
 grep -q -- "/$tag\"" "$out/$tag.sh"

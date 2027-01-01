@@ -59,7 +59,7 @@ def main():
                 raise RuntimeError(f"{name}: unexpected Lean result {lean.returncode} {lean.stderr[:240]}")
             codes = []
             for checker in (args.reference, args.candidate):
-                env = dict(os.environ, SCOPECHECK_BINARY=str(checker.resolve(strict=True)))
+                env = dict(os.environ, AYU_BINARY=str(checker.resolve(strict=True)))
                 run = subprocess.run(["sh", runner, path], timeout=30, env=env, capture_output=True)
                 codes.append(run.returncode)
             print(name, expected, *codes)

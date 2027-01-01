@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize one completed Scopecheck run without adding cumulative snapshots."""
+"""Summarize one completed ayu run without adding cumulative snapshots."""
 
 import argparse
 from collections import Counter

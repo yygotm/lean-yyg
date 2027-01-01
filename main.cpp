@@ -1068,7 +1068,7 @@ int main(int argc, char* argv[]) {
             export_file.kernel.native_big_arithmetic = true;
             export_file.kernel.native_binary_arithmetic = true;
 #else
-            std::cerr << "this build of Scopecheck has no GMP support\n";
+            std::cerr << "this build of ayu has no GMP support\n";
             return 3;
 #endif
         }
@@ -1269,7 +1269,7 @@ int main(int argc, char* argv[]) {
         }
         else if (!path && !arg.starts_with("--")) path = argv[i];
         else {
-            std::cerr << "usage: scopecheck [--load-only] [--stats] [--progress-every=N] [--progress-cpu] "
+            std::cerr << "usage: ayu [--load-only] [--stats] [--progress-every=N] [--progress-cpu] "
                          "[--progress-work] [--phase-times] "
                          "[--declaration-times] [--open-sites] [--open-lengths] [--legacy-inductives] "
                          "[--check-attempts] [--phase-checkpoint=N] [--application-prefix-stats] "

@@ -47,7 +47,7 @@
 一括代入のメモ化で最初に飛ばす節を64から0に変える。[build-zero.sh](build-zero.sh) は64節用と0節用の起動ファイルを同じ実行ファイルに対して生成する。前提と学習用引数は[再現方法](#再現方法)の通り。実測と同じ学習ありで再ビルドし、実行ファイルの全バイト一致と、新しい起動ファイルでの先頭461,789行の受理を確認した。
 
 ```bash
-unset SCOPECHECK_BINARY
+unset AYU_BINARY SCOPECHECK_BINARY
 bash experiments/rigid-heads/build-zero.sh "$OUT" "$PROBES" "$REPORT"
 bash "$OUT/selector-zero.sh" "$INPUT"
 ```
@@ -64,7 +64,7 @@ bash "$study/build.sh" selector "$OUT"
 bash "$OUT/selector.sh" "$INPUT"
 ```
 
-比較用のPGOビルドと分岐の検査には新しい出力先を使う。LEAN_BINはlean、leanexport、leancheckerを含むディレクトリ。事前にSCOPECHECK_BINARYが設定されている場合は解除する。
+比較用のPGOビルドと分岐の検査には新しい出力先を使う。LEAN_BINはlean、leanexport、leancheckerを含むディレクトリ。事前にAYU_BINARYまたは旧変数SCOPECHECK_BINARYが設定されている場合は解除する。
 
 ```bash
 bash "$study/build.sh" frames "$BASE" "$PROBES" "$REPORT"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build with a fresh GCC profile, using only Scopecheck's own training inputs."""
+"""Build with a fresh GCC profile, using only ayu's own training inputs."""
 
 import argparse
 import hashlib
@@ -42,7 +42,7 @@ def main():
     if sys.platform != "linux":
         parser.error("Run the build on Linux.")
     root = Path(__file__).resolve().parent
-    output = (args.output or Path("scopecheck-arena" if args.arena else "scopecheck")).absolute()
+    output = (args.output or Path("ayu-arena" if args.arena else "ayu")).absolute()
     if output.exists() and (not output.is_file() or not os.access(output, os.X_OK)):
         parser.error("Existing output must be an executable.")
 
@@ -51,9 +51,9 @@ def main():
 
     compiler = flags("CXX", "g++")
     subprocess.run([*compiler, "--version"], check=True)
-    with tempfile.TemporaryDirectory(prefix=".scopecheck-pgo-", dir=output.parent) as tmp:
+    with tempfile.TemporaryDirectory(prefix=".ayu-pgo-", dir=output.parent) as tmp:
         work = Path(tmp)
-        binary = work / "scopecheck"
+        binary = work / "ayu"
         profile = work / "profile"
         profile.mkdir()
         inputs = list(training_inputs(work, args.probes))
@@ -69,7 +69,7 @@ def main():
             outcomes = []
             for path, expected in inputs:
                 result = subprocess.run(["sh", str(root / "run-arena.sh"), str(path)],
-                                        env=dict(os.environ, SCOPECHECK_BINARY=str(binary)),
+                                        env=dict(os.environ, AYU_BINARY=str(binary)),
                                         capture_output=True, timeout=120)
                 if result.returncode not in (expected, 2) or (not args.probes and result.returncode != 0):
                     raise RuntimeError(f"{path.name}: {result.returncode} {result.stderr[-500:]!r}")

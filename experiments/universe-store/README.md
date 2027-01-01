@@ -5,8 +5,8 @@ Linux上の比較実験。通常のビルドではこれらの差分を適用し
 **領域変更だけを使う場合** は、Linuxでリポジトリ直下から次を実行する。ソースを一時ディレクトリに複製し、`layout.patch` だけを適用して固定PGO版を作成する。既存の出力ファイルは上書きしない。GMPと独自51件の準備は [通常のビルド手順](../../README.md) を参照。
 
 ```sh
-python3 experiments/universe-store/build_layout.py --probes "$PROBES" "$REPORT" --output ./scopecheck-layout
-SCOPECHECK_BINARY="$PWD/scopecheck-layout" sh run-arena.sh "$IN"
+python3 experiments/universe-store/build_layout.py --probes "$PROBES" "$REPORT" --output ./ayu-layout
+AYU_BINARY="$PWD/ayu-layout" sh run-arena.sh "$IN"
 ```
 
 仮想アドレス空間の制限が厳しい環境では領域を確保できない場合がある。領域変更だけの版では入力・一時領域の上限は項が2²⁸−2²²個、宇宙が2²⁴−2²⁰個。上限を超えると保留する。領域変更だけの版については全体のIrを測定していない。
@@ -73,7 +73,7 @@ jointの診断版は早期一致のたびに両側の型を従来の方法で作
 | manifest比 | — | 基準 | +2.518% | +1.136% | −0.726% |
 | doppio比 | 1 | 10.96 | 11.23 | 11.08 | 10.88 |
 
-全実行で終了値0、各Ir集計の `Collected` と `totals` は一致。Scopecheckの各入力は通常版と計測版で時間以外の終了統計も照合した。一部でValgrindの `brk segment overflow` 警告あり。
+全実行で終了値0、各Ir集計の `Collected` と `totals` は一致。ayuの各入力は通常版と計測版で時間以外の終了統計も照合した。一部でValgrindの `brk segment overflow` 警告あり。
 
 比較順を固定しても、ビューを導入した両構成は6入力合計で導入前を上回る。一般8件のjointでは `check_view` の主要な関数だけでも6.77億Ir、`view_equal` の主要な関数は3.67億Irを使った。80代表1では `whnf_uncached` の最大の項目が22.11億Ir（19.11%）、`open_uncached` が14.91億Ir（12.88%）。この入力のdoppioの全費用は2.05億Ir。型の構造照合だけで大差を埋める見込みは薄い。
 
@@ -122,13 +122,13 @@ for variant in manifest solo joint direct arith; do
     if [ "$variant" = direct ]; then git apply --no-index "$study/direct.patch"; fi
     if [ "$variant" = arith ]; then git apply --no-index "$study/arith.patch"; fi
     python3 build_pgo.py --arena --probes "$PROBES" "$REPORT" --output "$work/$variant"
-    SCOPECHECK_BINARY="$work/$variant" sh run-arena.sh "$IN"
+    AYU_BINARY="$work/$variant" sh run-arena.sh "$IN"
 done
 cp manifest.hpp.save kernel.hpp
 git apply --no-index "$study/joint.patch"
 g++ -std=c++20 -O3 -DNDEBUG -DSCOPECHECK_GMP -DSCOPECHECK_ARENA -DSCOPECHECK_JOINT_ORACLE \
     ${CPPFLAGS:-} main.cpp ${LDLIBS:--lgmpxx -lgmp} -o audit
-SCOPECHECK_BINARY="$work/audit" sh run-arena.sh "$IN"
+AYU_BINARY="$work/audit" sh run-arena.sh "$IN"
 g++ -std=c++20 -O1 -DSCOPECHECK_GMP -I. -fsanitize=undefined -fno-sanitize-recover=all \
     ${CPPFLAGS:-} "$study/joint_probe.cpp" ${LDLIBS:--lgmpxx -lgmp} -o probe
 ./probe
@@ -141,7 +141,7 @@ systemd-run --user --scope -q -p MemoryMax=16106127360 -p MemorySwapMax=0 \
     chrt -i 0 ionice -c3 taskset -c "$CPU" bash "$study/compare_doppio.sh" "$DOPPIO" "$IN" "$OUT"
 ```
 
-スクリプトは公式ビルド指定のSHA-256を検査し、ネットワークを分離して入力を読み取り専用にし、受理・終了値・Ir集計の一致を確認する。先頭461,789行で再実行し333,652,447 Irを再現した。ScopecheckのIrは起動スクリプト相当のオプションと `--bounded-spine-search --stats` を直接指定。実験記録は `profile/joint-twentyfour/`。再構築したjointは計測したバイナリとバイト単位で一致した。
+スクリプトは公式ビルド指定のSHA-256を検査し、ネットワークを分離して入力を読み取り専用にし、受理・終了値・Ir集計の一致を確認する。先頭461,789行で再実行し333,652,447 Irを再現した。ayuのIrは起動スクリプト相当のオプションと `--bounded-spine-search --stats` を直接指定。実験記録は `profile/joint-twentyfour/`。再構築したjointは計測したバイナリとバイト単位で一致した。
 
 | 実験版 | 実行ファイルのSHA-256 |
 |---|---|
@@ -211,10 +211,10 @@ for name in layout dual shared group both trial cold app plan delta manifest hea
 done
 cp "$study/head_open.hpp" .
 python3 build_pgo.py --arena --probes "$PROBES" "$REPORT" --output "$work/head"
-SCOPECHECK_BINARY="$work/head" sh run-arena.sh "$IN"
+AYU_BINARY="$work/head" sh run-arena.sh "$IN"
 g++ -std=c++20 -O3 -DSCOPECHECK_GMP -DSCOPECHECK_ARENA -DSCOPECHECK_HEAD_ORACLE \
     ${CPPFLAGS:-} main.cpp ${LDLIBS:--lgmpxx -lgmp} -o audit
-SCOPECHECK_BINARY="$work/audit" sh run-arena.sh "$IN"
+AYU_BINARY="$work/audit" sh run-arena.sh "$IN"
 g++ -std=c++20 -O1 -DSCOPECHECK_GMP -I. -fsanitize=undefined -fno-sanitize-recover=all \
     ${CPPFLAGS:-} "$study/head_probe.cpp" ${LDLIBS:--lgmpxx -lgmp} -o probe
 ./probe
@@ -360,13 +360,13 @@ set -eu
 study=$PWD/experiments/universe-store
 for variant in delta manifest; do
     python3 "$study/build_layout.py" --prefix "$variant" --probes "$PROBES" "$REPORT" \
-        --output "./scopecheck-prefix-$variant"
+        --output "./ayu-prefix-$variant"
 done
 opts=()
 for arg in $(sed -n '/^exec /,$p' run-arena.sh | grep -oE -- '--[a-z0-9-]+(=[0-9]+)?'); do
     opts+=("--checker-arg=$arg")
 done
-python3 "$study/verify_manifest.py" ./scopecheck-prefix-delta ./scopecheck-prefix-manifest \
+python3 "$study/verify_manifest.py" ./ayu-prefix-delta ./ayu-prefix-manifest \
     "$LEAN_BIN" "$(mktemp -d)" "${opts[@]}"
 ```
 
@@ -490,8 +490,8 @@ Linuxでリポジトリ直下から実行する。下記の手順で再構築し
 set -eu
 study=$PWD/experiments/universe-store
 python3 "$study/build_layout.py" --prefix plan --probes "$PROBES" "$REPORT" \
-    --output ./scopecheck-prefix-plan
-SCOPECHECK_BINARY="$PWD/scopecheck-prefix-plan" sh run-arena.sh "$IN"
+    --output ./ayu-prefix-plan
+AYU_BINARY="$PWD/ayu-prefix-plan" sh run-arena.sh "$IN"
 
 work=$(mktemp -d)
 git archive a72684b | tar -x -C "$work"
@@ -514,8 +514,8 @@ g++ -std=c++20 -O1 -fsanitize=undefined -fno-sanitize-recover=all -DSCOPECHECK_G
 study=$PWD/experiments/universe-store
 for mode in cold app; do
     python3 "$study/build_layout.py" --prefix "$mode" --probes "$PROBES" "$REPORT" \
-        --output "./scopecheck-prefix-$mode"
-    SCOPECHECK_BINARY="$PWD/scopecheck-prefix-$mode" sh run-arena.sh "$IN"
+        --output "./ayu-prefix-$mode"
+    AYU_BINARY="$PWD/ayu-prefix-$mode" sh run-arena.sh "$IN"
 done
 ```
 
@@ -581,8 +581,8 @@ Linuxでリポジトリ直下から実行する。`PROBES` は独自51件を格�
 ```sh
 set -eu
 study=$PWD/experiments/universe-store
-python3 "$study/verify_specialization.py" "$LEANCHECKER" ./scopecheck-prefix-trial \
-    ./scopecheck-prefix-app "$PROBES/dependent-telescope-valid.ndjson"
+python3 "$study/verify_specialization.py" "$LEANCHECKER" ./ayu-prefix-trial \
+    ./ayu-prefix-app "$PROBES/dependent-telescope-valid.ndjson"
 work=$(mktemp -d)
 git archive a72684b | tar -x -C "$work"
 cd "$work"
@@ -595,7 +595,7 @@ g++ -std=c++20 -O1 -fsanitize=undefined -fno-sanitize-recover=all -DSCOPECHECK_G
 git apply --no-index "$study/trial-counts.patch"
 g++ -std=c++20 -O2 -DSCOPECHECK_GMP -DSCOPECHECK_ARENA \
     ${CPPFLAGS:-} main.cpp ${LDLIBS:--lgmpxx -lgmp} -o count-allocations
-SCOPECHECK_BINARY="$PWD/count-allocations" sh run-arena.sh "$IN"
+AYU_BINARY="$PWD/count-allocations" sh run-arena.sh "$IN"
 ```
 
 `trial-counts.patch` は `trial` と `app` の両方に適用できる。基準の計数には上の差分列を `trial` で止め、`cold-probe` を省略する。宣言検査中に実際に追加した一時項を数え、そのうち宇宙代入の処理中に追加した項を別に記録する。再帰的な呼び出しは重複計数しない。融合処理の最終出力は全一時項の数に含む。失敗した試行も集計する。計数用バイナリのCPU秒を速度比較には使わない。
@@ -727,12 +727,12 @@ git apply --no-index "$study/body-census.patch"
 # git apply --no-index "$study/sizes.patch"
 g++ -std=c++20 -O2 -DSCOPECHECK_GMP -DSCOPECHECK_ARENA \
     ${CPPFLAGS:-} main.cpp ${LDLIBS:--lgmpxx -lgmp} -o census
-SCOPECHECK_BINARY="$PWD/census" sh run-arena.sh "$IN" 2>census.log
+AYU_BINARY="$PWD/census" sh run-arena.sh "$IN" 2>census.log
 python3 "$study/summarize_bodies.py" census.log
 
 # 同じ計数用バイナリで0節の設定を測る
 sed 's/--batch-open-after=64/--batch-open-after=0/' run-arena.sh > run-zero.sh
-SCOPECHECK_BINARY="$PWD/census" sh run-zero.sh "$IN" 2>zero.log
+AYU_BINARY="$PWD/census" sh run-zero.sh "$IN" 2>zero.log
 python3 "$study/summarize_bodies.py" zero.log
 ```
 
@@ -746,8 +746,8 @@ ID共有版を土台に、3段階の実験を行った。以下は最後の構�
 
 ```sh
 python3 experiments/universe-store/build_layout.py --prefix trial \
-  --probes "$PROBES" "$REPORT" --output ./scopecheck-prefix-trial
-SCOPECHECK_BINARY="$PWD/scopecheck-prefix-trial" sh run-arena.sh "$IN"
+  --probes "$PROBES" "$REPORT" --output ./ayu-prefix-trial
+AYU_BINARY="$PWD/ayu-prefix-trial" sh run-arena.sh "$IN"
 ```
 
 | `--prefix` | 順に追加する差分 | 処理 |
@@ -794,7 +794,7 @@ ID共有版の合計は110,622,559,652 Ir。groupでは1.84%増え、値域を�
 
 小規模493件はファイル別に全件一致。正例244受理・14保留、反例166拒否・69保留で誤受理・誤拒否・エラー・時間切れは各0件。別枠の10正例で再検査したのはMathlibのみ。独自51件の判定一致、矛盾する起動設定20件とリテラル反例10件の拒否、対照21件の受理も確認した。
 
-診断版の `verify_spine_limits.py` は96通りで48受理・32拒否・16保留、誤判定なし。`verify_telescopes.py` も4設定で合格。両スクリプトの正例8件・変異8件について、固定Lean 4.38.0-rc1、ID共有版、trial、逐次β指定の診断版を比較した。Scopecheckの3構成はいずれも8受理・6拒否・2保留で、Leanが拒否した `viaEta-changed` と `throughChunk-changed` は保留した。
+診断版の `verify_spine_limits.py` は96通りで48受理・32拒否・16保留、誤判定なし。`verify_telescopes.py` も4設定で合格。両スクリプトの正例8件・変異8件について、固定Lean 4.38.0-rc1、ID共有版、trial、逐次β指定の診断版を比較した。ayuの3構成はいずれも8受理・6拒否・2保留で、Leanが拒否した `viaEta-changed` と `throughChunk-changed` は保留した。
 
 ### 接頭辞の単体テスト
 
@@ -824,7 +824,7 @@ UBSan付きで `OK cancelled=10 groups=41`。引数順、33引数、接頭辞の
 git apply --no-index "$study/visits.patch"
 g++ -std=c++20 -O2 -DSCOPECHECK_GMP -DSCOPECHECK_ARENA \
     ${CPPFLAGS:-} main.cpp ${LDLIBS:--lgmpxx -lgmp} -o "$work/visits"
-SCOPECHECK_BINARY="$work/visits" sh run-arena.sh "$IN"
+AYU_BINARY="$work/visits" sh run-arena.sh "$IN"
 ```
 
 代入処理中に新規作成した一時項を、試行の終了まで追跡した。`visit` 行の4列は順に「対象の読み取りなし」「代入のみ」「検査のみ」「両方」。検査は弱頭正規化、型変換、型推論などの `Inspect` 区間での項本体の読み取りを指す。IDだけの比較で役立った項、他の処理だけで読んだ項も「検査なし」に入る。未検査率から時間や命令数の削減率は求められない。4入力とも受理し、時間を除く `groups=` と `lines=` の統計がtrialの計測ログと一致した。
@@ -846,8 +846,8 @@ SCOPECHECK_BINARY="$work/visits" sh run-arena.sh "$IN"
 
 ```sh
 python3 experiments/universe-store/build_layout.py --shared-ids \
-  --probes "$PROBES" "$REPORT" --output ./scopecheck-shared
-SCOPECHECK_BINARY="$PWD/scopecheck-shared" sh run-arena.sh "$IN"
+  --probes "$PROBES" "$REPORT" --output ./ayu-shared
+AYU_BINARY="$PWD/ayu-shared" sh run-arena.sh "$IN"
 ```
 
 - 宣言開始時に新しい入力と確定済みの保存領域を索引に登録する。作成中の一時項は登録しない。入力番号は変更しない。

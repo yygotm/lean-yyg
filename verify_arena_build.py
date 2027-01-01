@@ -49,7 +49,7 @@ def main():
             raise ValueError(f"unexpected probe {name}")
         codes = []
         for binary in binaries:
-            result = run(["sh", wrapper, path], env=dict(os.environ, SCOPECHECK_BINARY=str(binary)))
+            result = run(["sh", wrapper, path], env=dict(os.environ, AYU_BINARY=str(binary)))
             if result.returncode not in (meta["lean"], 2):
                 raise RuntimeError(f"{binary} {name}: {result.returncode} {result.stderr[:300]}")
             codes.append(result.returncode)

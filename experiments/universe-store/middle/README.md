@@ -108,11 +108,11 @@ python3 "$study/summarize_visits.py" "$study/sample.json" "$study/sample.visits"
 ```bash
 bash "$study/build.sh" visits "$work/visits" "$PROBES" "$REPORT"
 bash "$study/build.sh" short_pass "$work/pass" "$PROBES" "$REPORT"
-SCOPECHECK_VISIT_IDS="$work/full.ids" SCOPECHECK_BINARY="$work/visits/checker" \
+SCOPECHECK_VISIT_IDS="$work/full.ids" AYU_BINARY="$work/visits/checker" \
     sh "$work/visits/run-arena.sh" "$MATH" 2>"$work/visits.log"
 python3 "$study/summarize_visits.py" "$study/sample.json" "$work/visits.log"
 for budget in 0 50000 250000; do
-    SCOPECHECK_SHORT_PASS=$budget SCOPECHECK_BINARY="$work/pass/checker" \
+    SCOPECHECK_SHORT_PASS=$budget AYU_BINARY="$work/pass/checker" \
         sh "$work/pass/run-arena.sh" "$MATH" 2>"$work/pass-$budget.log"
     grep '^pass ' "$work/pass-$budget.log"
 done

@@ -6,7 +6,7 @@
 
 Lean 4.38.0-rc1、lean4export 3.2.0、Mathlib 59eeb892、118,667,316行・820,355宣言。NDJSONのSHA-256は `69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290`。
 
-Linuxの同じ論理CPU 2で1本ずつ、読み込みと検査を含めて各1回実行した。プロセス単位でメモリ上限15 GiB、スワップなし、スタック8 MiB、アイドル優先度。ユーザー空間の `perf stat -e instructions:u` を利用できることを確認した。システム設定は変更していない。別コアの計測が同居しており、時間は参考値。GNU timeはperfを含み、命令数は対象プログラムだけを数える。Scopecheckは全て独自51件によるPGO、GCC 15.2.0、GMP、SSSE3、統計出力あり。
+Linuxの同じ論理CPU 2で1本ずつ、読み込みと検査を含めて各1回実行した。プロセス単位でメモリ上限15 GiB、スワップなし、スタック8 MiB、アイドル優先度。ユーザー空間の `perf stat -e instructions:u` を利用できることを確認した。システム設定は変更していない。別コアの計測が同居しており、時間は参考値。GNU timeはperfを含み、命令数は対象プログラムだけを数える。ayuは全て独自51件によるPGO、GCC 15.2.0、GMP、SSSE3、統計出力あり。
 
 | 実装 | instructions:u | CPU秒 | 経過秒 | 最大RSS KiB | Callgrind 3.26.0 Ir |
 |---|---:|---:|---:|---:|---:|
@@ -22,7 +22,7 @@ Linuxの同じ論理CPU 2で1本ずつ、読み込みと検査を含めて各1�
 
 **0節版は同じホストのlean-meatの13.67倍、doppioの9.21倍**の命令を使う。[公式順位表](https://arena.lean-lang.org/)の固定デプロイ `af4cbec9` との比較は[上位10実装の一覧](../../README.md)を参照。公式とローカルではホスト、ビルド、ハーネスが異なる。公式の1位leanerの33,442,591,389命令に並ぶには96.33%、10位lean-jlの178,722,678,921命令には80.41%の削減が必要という目安になる。
 
-0節版はframesから3.50%減。earlyはScopecheckの中で経過秒が最短だった一方、命令数が多く、保留も3件多かった。markedからframesにかけては命令数が増えた。追加した再試行により3件の保留を解消したため、比較では両方を掲載した。
+0節版はframesから3.50%減。earlyはayuの中で経過秒が最短だった一方、命令数が多く、保留も3件多かった。markedからframesにかけては命令数が増えた。追加した再試行により3件の保留を解消したため、比較では両方を掲載した。
 
 selector 64節版の全体Irのうち、通常宣言の検査に871,796,695,449、帰納型に3,314,316,268、商型に55,505、それ以外に43,889,680,598を使った。関数ごとの自己Irで見ると、再帰側の `open_batch_uncached` は159,071,868,370、`planned_open` は98,321,024,801で、合計28.01%。コンパイラのインライン展開を含む。0節版の内訳は未測定。
 
@@ -74,7 +74,7 @@ CPU 6で[関数適用と束縛変数に限って期待型を照合するdirect](
 ```bash
 study=$PWD/experiments/rigid-heads
 bash "$study/build-zero.sh" "$OUT" "$PROBES" "$REPORT"
-unset SCOPECHECK_BINARY
+unset AYU_BINARY SCOPECHECK_BINARY
 ulimit -s 8192
 bash "$OUT/selector-zero.sh" "$INPUT"
 for config in selector-zero selector; do
@@ -86,4 +86,4 @@ taskset -c "$CPU" bash "$study/perf-external.sh" doppio "$DOPPIO" "$INPUT"
 taskset -c "$CPU" bash "$study/perf-external.sh" lean-meat "$MEAT" "$INPUT"
 ```
 
-比較用バイナリは同梱しない。[外部比較](perf-external.sh)は指定のハッシュだけを許可し、隔離内でperfを起動する。実測のScopecheckは同じオプション集合を比較用スクリプトから指定した。CPU番号、リソース上限と優先度は実行環境に合わせて外側で設定する。
+比較用バイナリは同梱しない。[外部比較](perf-external.sh)は指定のハッシュだけを許可し、隔離内でperfを起動する。実測のayuは同じオプション集合を比較用スクリプトから指定した。CPU番号、リソース上限と優先度は実行環境に合わせて外側で設定する。

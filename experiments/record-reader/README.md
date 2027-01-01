@@ -48,7 +48,7 @@ Linux、GCC 15.2.0、独自51件のPGO、Callgrind 3.26.0。1プロセスにつ�
 
 ## 検査込みの比較
 
-同じ入力について同じLinuxホストのCallgrindで読み取りから終了までを測った。[6位doppioの固定バイナリとの比較方法](../universe-store/README.md#再現方法)は共通。既存の測定値を対照にした。すべての行でScopecheckの時間を除く終了統計は基準と一致した。
+同じ入力について同じLinuxホストのCallgrindで読み取りから終了までを測った。[6位doppioの固定バイナリとの比較方法](../universe-store/README.md#再現方法)は共通。既存の測定値を対照にした。すべての行でayuの時間を除く終了統計は基準と一致した。
 
 | 入力 | 6位doppio | manifest | 新方式 | manifest比 | 新方式 / doppio |
 |---|---:|---:|---:|---:|---:|

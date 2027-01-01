@@ -72,7 +72,7 @@ earlyの全体Irは基準比0.039%減。全体の通常実行とCallgrind実行�
 
 ## Linuxでの再現
 
-[深さ比較の手順](../depth-comparison/README.md#linuxでの再現)で作ったDEPTH_DIRとGMPのCPPFLAGS・LDLIBSを使う。環境変数に渡すパスは絶対パス。ビルドだけなら以下で実行できる。OUTにはモードごとに新しい作業ディレクトリを作る。SCOPECHECK_BINARYは設定しない。
+[深さ比較の手順](../depth-comparison/README.md#linuxでの再現)で作ったDEPTH_DIRとGMPのCPPFLAGS・LDLIBSを使う。環境変数に渡すパスは絶対パス。ビルドだけなら以下で実行できる。OUTにはモードごとに新しい作業ディレクトリを作る。AYU_BINARYと旧変数SCOPECHECK_BINARYは設定しない。
 
 ```bash
 study=$PWD/experiments/conversion-paths

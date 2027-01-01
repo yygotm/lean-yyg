@@ -19,7 +19,7 @@ def generate(path, shared):
         def axiom(name, type_id):
             row({"axiom": {"name": name, "type": type_id, "levelParams": [], "isUnsafe": False}})
 
-        row({"meta": {"exporter": {"name": "scopecheck bench", "version": "1"}, "format": {"version": "3.2.0"},
+        row({"meta": {"exporter": {"name": "ayu bench", "version": "1"}, "format": {"version": "3.2.0"},
                       "lean": {"version": "4.38.0-rc1", "githash": ""}}})
         for index, name in enumerate(("A", "a", "f", "x"), 1):
             row({"in": index, "str": {"pre": 0, "str": name}})
