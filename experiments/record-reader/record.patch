@@ -1,0 +1,43 @@
+--- a/main.cpp
++++ b/main.cpp
+@@ -2,1 +2,2 @@
+ #include "app_fields.hpp"
++#include "record.hpp"
+@@ -20,2 +21,2 @@
+-template<class Consume>
+-void read_records(std::istream& input, Consume consume, bool line_reader) {
++template<class Consume, class Scan>
++void read_records(std::istream& input, Consume consume, bool line_reader, Scan scan) {
+@@ -32,2 +33,4 @@
+         while (cursor != end) {
++            if (partial.empty()) cursor = scan(cursor, end);
++            if (cursor == end) break;
+             auto newline = static_cast<const char*>(std::memchr(cursor, '\n', end - cursor));
+@@ -54,1 +57,21 @@
++    const char* scan_apps(const char* p, const char* end) {
++        if (!header_seen || !fast_json) return p;
++        AppRecord data;
++        while (auto bytes = read_app_record(p, size_t(end-p), data)) {
++            // Defer all exceptional cases to line(), including its diagnostic
++            // line numbering. No shared state has changed for this record.
++            if (data.id != kernel.terms.size() || data.fn >= data.id ||
++                data.arg >= data.id || data.id >= missing) break;
++            ++lines;
++            ++fast_records;
++#ifdef SCOPECHECK_NODE_PROFILE
++            kernel.terms.input_line = lines;
++#endif
++            auto fn = kernel.terms[data.fn], arg = kernel.terms[data.arg];
++            kernel.terms.emplace_back(Op::App, std::max<Id>(fn.loose,arg.loose),
++                fn.polymorphic || arg.polymorphic, data.fn,data.arg,fn.op==Op::App ? fn.c : data.fn);
++            p += bytes;
++        }
++        return p;
++    }
+     void line(std::string_view bytes, bool load_only) {
+@@ -1414,1 +1437,4 @@
+-        }, line_reader);
++        }, line_reader, [&](const char* p, const char* end) {
++            if (progress_every || !phase_checkpoints.empty()) return p;
++            return export_file.scan_apps(p, end);
++        });

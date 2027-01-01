@@ -23,6 +23,8 @@ python3 verify_literal_conflicts.py ./scopecheck-arena "$LEANCHECKER" "$CORPUS/b
 
 ## 上位実装との比較
 
+**2027/1/1、[適用行の読み取りと式登録を統合した実験版](experiments/record-reader/README.md)で、全Mathlibの読み取りだけのIrが23.10%減った。** 検査を有効にして820,355宣言を受理し、小規模493件の判定を維持した。中規模24定理の依存閉包では、検査込みのIrが1.67%減り、6位doppioとの差が8.33倍から8.20倍になった。新方式の検査込み全MathlibのIrは未測定。
+
 **2027/1/1、型推論と型変換を統合した `joint` は採用見送り。** 固定Mathlib全820,355宣言を受理し、小規模493件の判定を維持したが、全体Irは `manifest` から3.05%増えた。6位doppioと同じCallgrindで測ると差は10.66倍から10.98倍に広がった。[全体の内訳と検査結果](experiments/universe-store/README.md#全体での採否)を参照。公式順位は未取得。
 
 [2027/1/1 10:00:11 JSTのデプロイ](https://github.com/leanprover/lean-kernel-arena/commit/af4cbec9706232708f9f113970d0c1cf4160cef3) の[公式順位表](https://arena.lean-lang.org/)と[結果JSON](https://arena.lean-lang.org/results.json)を確認した。固定入力はLean 4.38.0-rc1、lean4export 3.2.0、Mathlib全118,667,316行、SHA-256 `69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290`。手元の入力と一致する。`cb9adefe` から全515件の名前・期待判定・入力SHAの組に変更はなかった。
