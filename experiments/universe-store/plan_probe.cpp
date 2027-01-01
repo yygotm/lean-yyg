@@ -28,6 +28,38 @@ struct BatchCallTests {
             default: return a.a==b.a && a.b==b.b && a.c==b.c;
             }
         };
+#ifdef SCOPECHECK_TEST_INCREMENTAL
+        // Input syntax survives across declarations, scratch arguments do not.
+        // Exercise both ends of the mask, the same node at different binder
+        // depths, and a projection whose metadata cannot be a register.
+        auto shared=k.apply(var(31),var(0));
+        auto major=k.make(Op::Proj,0x10000001u,7,shared);
+        auto nested=k.make(Op::Let,base,shared,k.make(Op::Lam,var(1),shared));
+        Id body=k.apply(major,nested);
+        for (int j=0;j<32;++j) body=k.apply(body,k.apply(var(j),shared));
+        for (int attempt=0;attempt<3;++attempt) {
+            if (attempt==2) k.epoch=~Id{0};
+            auto mark=k.begin_declaration({});
+            std::array<Id,32> current{};
+            for (int j=0;j<32;++j) current[j]=k.make(Op::Nat,1000*attempt+20+j);
+            for (int j=-1;j<64;++j) {
+                if (j>=0) current[j%32]=k.make(Op::Nat,1000*attempt+100+j);
+                auto issued=k.plan_runs, reused=k.skipped;
+                k.fuel=8000000;
+                Id got=k.planned_open(body,current,2);
+                auto spent=8000000-k.fuel;
+                k.begin_batch_open();
+                k.fuel=8000000;
+                Id wanted=k.open_batch_term(body,current,0,2);
+                assert(eq(eq,got,wanted) && spent==8000000-k.fuel);
+                if (j<0) assert(k.skipped==reused);
+                if (j>0) assert(k.plan_runs==issued+1);
+                if (j==10) assert(k.skipped>reused);
+            }
+            k.end_declaration(mark);
+        }
+        std::cout<<"incremental skips="<<k.skipped<<"\n";
+#endif
         auto saved=k.begin_declaration({});
         std::array<Id,32> args;
         auto verify = [&](Id root, unsigned n, bool exercise) {

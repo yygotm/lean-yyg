@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 
-PREFIXES = ("group", "both", "trial", "cold", "app", "plan")
+PREFIXES = ("group", "both", "trial", "cold", "app", "plan", "delta")
 
 
 def main():
@@ -21,7 +21,8 @@ def main():
                              "specializes checked codomains, trial also batches on sequential retries, "
                              "cold also fuses first-use universe and binder substitutions, "
                              "app also specializes application node construction, "
-                             "plan compiles repeated simultaneous substitutions on app")
+                             "plan compiles repeated simultaneous substitutions on app, "
+                             "delta incrementally evaluates plan instructions")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if sys.platform != "linux":

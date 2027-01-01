@@ -1,0 +1,100 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -1165,7 +1165,7 @@
+         return id;
+     }
+     void finish() const {
+-        std::cerr<<"compiled="<<compiled<<" runs="<<plan_runs<<" work="<<plan_work<<" ops="<<plan_ops<<"\n";
++        std::cerr<<"compiled="<<compiled<<" runs="<<plan_runs<<" work="<<plan_work<<" skipped="<<skipped<<" ops="<<plan_ops<<"\n";
+         std::cerr<<"groups="<<prefix_groups<<" trial calls="<<root_calls<<" stable="<<stable_calls<<" hits="<<root_hits<<" work="<<root_saved<<" promotions="<<promotions<<" terms="<<((1u<<28)-terms.bottom)<<" levels="<<((1u<<24)-levels.bottom)<<" args="<<persistent_args<<"\n";
+         if (quot_count != 0 && quot_count != quot_names.size()) throw Decline("incomplete quotient package");
+     }
+@@ -1194,6 +1194,7 @@
+     }
+     void set_params(const std::vector<Id>& params) {
+         if (++epoch == 0) {
++            std::fill(previous.begin(),previous.end(),Previous{});
+             std::fill(plans.begin(),plans.end(),Plan{});
+             std::fill(batch_calls.begin(), batch_calls.end(), BatchCall{});
+             std::fill(inference_cache.begin(), inference_cache.end(), Inferred{});
+@@ -1815,7 +1816,12 @@
+     struct Plan {
+         Id term=missing, generation=0, offset=0, length=0, work=0, depth=0;
+     };
+-    struct Emit { Id a, b, c; Op kind; };
++    struct Emit { Id a, b, c; Op kind; Id mask, value; };
++    struct Previous { Id epoch, term, offset, generation;
++        std::array<Id,32> values;
++    };
++    std::vector<Previous> previous=std::vector<Previous>(1u<<14);
++    uint64_t skipped=0;
+     struct Ref { Id stamp, term, cutoff, value; };
+     static constexpr Id reg_bit=1u<<28, first_out=32, max_emit=4096;
+     static constexpr Id pool_limit=1u<<21;
+@@ -1856,7 +1862,13 @@
+         }
+         Id index=static_cast<Id>(program.size())-start;
+         if (index>=max_emit) return missing;
+-        program.push_back({a,b,c,e.op});
++        auto deps=[&](Id v)->Id {
++            if (!(v&reg_bit)) return 0;
++            Id r=v^reg_bit;
++            return r<first_out ? (Id{1}<<r) : program[start+r-first_out].mask;
++        };
++        Id mask=e.op==Op::Proj ? deps(c) : deps(a)|deps(b)|deps(c);
++        program.push_back({a,b,c,e.op,mask,missing});
+         Id out=reg_bit|(first_out+index);
+         ref={compile_stamp,id,cutoff,out};
+         return out;
+@@ -1871,6 +1883,7 @@
+             std::fill(plans.begin(),plans.end(),Plan{});
+             p=saved;
+             program.clear();
++            std::fill(previous.begin(),previous.end(),Previous{});
+         }
+         Id start=static_cast<Id>(program.size());
+         unsigned left=16384;
+@@ -1886,20 +1899,39 @@
+         return true;
+     }
+     Id execute_plan(const Plan& p,std::span<const Id> args) {
+-        for (Id i=0;i<args.size();++i) registers[i]=args[args.size()-1-i];
++        auto& old=previous[(p.term*2654435761u)>>18];
++        bool reuse=old.epoch==epoch && old.term==p.term && old.offset==p.offset && old.generation==p.generation;
++        old.epoch=0;
++        Id changed=reuse ? 0 : ~Id{0};
++        for (Id i=0;i<args.size();++i) {
++            Id v=args[args.size()-1-i];
++            if (v!=old.values[i]) changed|=Id{1}<<i;
++            old.values[i]=registers[i]=v;
++        }
+         fuel-=p.work;
+         ++plan_runs;
+         plan_work+=p.work;
+         plan_ops+=p.length;
+         auto read=[&](Id r){return r&reg_bit ? registers[r^reg_bit] : r;};
+-        const auto* code=program.data()+p.offset;
++        auto* code=program.data()+p.offset;
+         for (Id i=0;i<p.length;++i) {
+-            const auto& e=code[i];
++            auto& e=code[i];
++            if (!(changed&e.mask) && e.value!=missing) {
++                registers[first_out+i]=e.value;
++                ++skipped;
++                continue;
++            }
+             Id result;
+             if (e.kind==Op::App) result=make_node<true>(Op::App,read(e.a),read(e.b),0);
+             else if (e.kind==Op::Proj) result=make(Op::Proj,e.a,e.b,read(e.c));
+             else result=make(e.kind,read(e.a),read(e.b),read(e.c));
+-            registers[first_out+i]=result;
++            registers[first_out+i]=e.value=result;
++        }
++        if (!spine_expired) {
++            old.term=p.term;
++            old.offset=p.offset;
++            old.generation=p.generation;
++            old.epoch=epoch;
+         }
+         return registers[first_out+p.length-1];
+     }

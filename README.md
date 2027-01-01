@@ -23,6 +23,8 @@ python3 verify_literal_conflicts.py ./scopecheck-arena "$LEANCHECKER" "$CORPUS/b
 
 ## 性能の比較
 
+2027/1/1 の[命令列の差分実行](experiments/universe-store/README.md#変更された引数に依存する命令だけを実行する版)では、`--prefix delta` が固定Mathlib全820,355宣言を受理し、小規模493件の判定を維持した。固定6入力のCallgrind Ir合計は92,230,385,503で、`plan` より **1.90%減**、`app` より **12.41%減**。全体のCPUは294.02秒、最大RSSは3,943,412 KiB（1回）。標準設定は変更していない。
+
 2027/1/1 の[一括代入をレジスタ命令列に変換する実験](experiments/universe-store/README.md#一括代入をレジスタ命令列に変換する版)では、`--prefix plan` が固定Mathlib全820,355宣言を受理し、493件の判定を維持した。`--prefix app` から固定6入力すべてでCallgrind Irが減少し、読み込みと命令列の生成を含む合計は105,294,999,530から94,018,687,760へ **10.71%減少**。全体のCPUは285.24秒、最大RSSは3,924,000 KiB（各1回）。標準設定は変更していない。
 
 2027/1/1 の[引数の変化に依存しない部分木を再利用する実験](experiments/universe-store/README.md#部分木の大きさと記録開始位置)では、先頭461,789行・40代表1・70代表3の合計で、同じ記録開始設定の `app` よりCallgrind Irが64節で2.58%、0節で3.97%増えた。どちらも全3入力で増加したため採用しなかった。
