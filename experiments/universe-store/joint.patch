@@ -1,0 +1,47 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -1167,2 +1167,3 @@
+     void finish() const {
++        std::cerr<<"joint exact="<<joint_exact<<" miss="<<joint_miss<<" saved="<<joint_saved<<" hits="<<joint_hits<<"\n";
+         std::cerr<<"manifest thm="<<theorem_skips<<" saturated="<<saturated_skips<<"\n";
+@@ -1197,2 +1198,3 @@
+         if (++epoch == 0) {
++            std::fill(verified_views.begin(), verified_views.end(), VerifiedView{});
+             std::fill(previous.begin(),previous.end(),Previous{});
+@@ -4158,2 +4160,3 @@
+     }
++#include "joint.hpp"
+     void check_type(Id term, Id expected, unsigned depth) {
+@@ -4186,2 +4189,6 @@
+         }
++        if (terms[term].op == Op::App && !terms[term].loose && joint_enabled()) {
++            check_view(term, {expected,{}}, depth);
++            return;
++        }
+         check_types(infer(term, depth + 1), expected, depth);
+@@ -4581,3 +4588,4 @@
+     }
+-    Id infer_application_telescope(Id id, unsigned depth) {
++    Id infer_application_telescope(Id id, unsigned depth, const TypeView* target=nullptr,
++                                   bool* matched=nullptr) {
+         std::array<Id, 24> spine;
+@@ -4637,3 +4645,7 @@
+             Id argument = spine[i - 1];
+-            check_type(argument, materialize(binder.a), depth + 1);
++            if (applied && terms[binder.a].loose && (!delayed || !terms[binder.a].polymorphic) &&
++                joint_enabled())
++                check_view(argument, {binder.a,std::span(arguments).first(applied)}, depth+1);
++            else
++                check_type(argument, materialize(binder.a), depth + 1);
+             arguments[applied++] = argument;
+@@ -4641,2 +4653,10 @@
+         }
++        if (target && applied && terms[cursor_type].loose &&
++            (!delayed || !terms[cursor_type].polymorphic) && joint_enabled() &&
++            joint_match({cursor_type,std::span(arguments).first(applied)}, *target, depth+1)) {
++            ++joint_saved;
++            *matched = true;
++            verified_views[(id * 2654435761u) >> 18] = {epoch,id,cursor_type,Id(applied)};
++            return missing;
++        }
+         return materialize(cursor_type);

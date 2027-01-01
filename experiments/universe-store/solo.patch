@@ -1,0 +1,11 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -4201,3 +4201,7 @@
+             try {
+-                if (compare(first, second, depth + 1, false, false)) return;
++                // Control for direct.patch, without the view evaluator.
++                bool direct = testing_body && batch_infer_application && batch_checked_application &&
++                              memoize_inference && !iterative_application && !scoped_input_typing &&
++                              !in_deferred_body && !spine_expired && !spine_fuel_floor;
++                if (!direct && compare(first, second, depth + 1, false, false)) return;
+             } catch (const Decline& failure) {

@@ -1,0 +1,9 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -4208,3 +4208,5 @@
+             try {
+-                if (compare(first, second, depth + 1, false, false)) return;
++                // A checked type demand can use proof-aware conversion immediately.
++                // Keep both phases in the unmodified declaration fallback.
++                if (!joint_enabled() && compare(first, second, depth + 1, false, false)) return;
+             } catch (const Decline& failure) {
