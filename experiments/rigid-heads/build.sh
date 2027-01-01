@@ -2,11 +2,14 @@
 # Assemble one independent checker in a fresh directory and compile only once.
 set -euo pipefail
 if [[ $(uname -s) != Linux ]] || (( $# != 2 && $# != 4 )); then
-    echo 'usage (Linux): bash build.sh {early|marked|frames|selector|ayu} NEW_DIR [PROBES REPORT]' >&2
+    echo 'usage (Linux): bash build.sh {early|marked|frames|selector|ayu|ayu-control|ayu-fixed} NEW_DIR [PROBES REPORT]' >&2
     exit 2
 fi
-tag=$1
-case "$tag" in early|marked|frames|selector|ayu) ;; *) exit 2;; esac
+variant=$1
+tag=$variant
+case "$tag" in early|marked|frames|selector|ayu|ayu-control|ayu-fixed) ;; *) exit 2;; esac
+# Both numeric-option experiments produce an executable named ayu.
+case "$variant" in ayu-control|ayu-fixed) tag=ayu;; esac
 grep -qw ssse3 /proc/cpuinfo || { echo 'SSSE3 required' >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 study=$(dirname "$here")
@@ -38,6 +41,10 @@ if [[ $tag != early ]]; then
     if [[ $tag == selector || $tag == ayu ]]; then python3 "$here/selector.py"; fi
     if [[ $tag == ayu ]]; then python3 "$here/binder-reader.py"; fi
 fi
+case "$variant" in
+    ayu-control) python3 "$here/fixed-numbers.py" --train-only ;;
+    ayu-fixed) python3 "$here/fixed-numbers.py" ;;
+esac
 ulimit -s 8192
 export CPPFLAGS="${CPPFLAGS:-} -mssse3" TMPDIR="$out"
 if (( $# == 4 )); then

@@ -7,12 +7,14 @@ Lean 4 の NDJSON エクスポートを検査する、独立した C++20 チェ�
 
 ## 最適化版 ayu
 
-2027/1/1、[ラムダとΠ型の読み取りを追加した実験版](experiments/rigid-heads/branch-and-reader.md)で全Mathlibを受理し、公式503件の判定を維持した。同一コアで0節版の912,459,428,514命令から **908,415,477,879命令（0.443%減）**。読み取り単体は7.21%減。下記の公式公表値との比は1位の27.16倍、10位の5.08倍。公式未提出。標準ビルドとは別にLinuxで次のように作れる。実測のPGO設定は[再現手順](experiments/rigid-heads/branch-and-reader.md#linuxでの再現)を参照。
+2027/1/1、[実行中に変わらない設定を固定した ayu-fixed](experiments/rigid-heads/options.md)で全Mathlibを受理し、採点対象503件の判定を維持した。**884,031,008,417命令**。同一コアで学習設定をそろえた対照版比2.25%減、経過時間は226.13秒から228.80秒。同じホストの別コアで測ったlean-meatの13.25倍、doppioの8.92倍の命令を使った。公式未提出。標準ビルドとは別にLinuxで下記の手順で作れる。PGOを含む[再現手順](experiments/rigid-heads/options.md#linuxでの再現)も参照。
+
+比較元の `59a4ee3` では、[ラムダとΠ型の読み取りを追加した実験版](experiments/rigid-heads/branch-and-reader.md)で全Mathlibを受理し、公式503件の判定を維持した。同一コアで0節版の912,459,428,514命令から **908,415,477,879命令（0.443%減）**。読み取り単体は7.21%減。ayu-fixedではこの版から命令数が2.68%減った。
 
 ```bash
 unset AYU_BINARY SCOPECHECK_BINARY
 mkdir -p build
-bash experiments/rigid-heads/build.sh ayu "$PWD/build/ayu-test"
+bash experiments/rigid-heads/build.sh ayu-fixed "$PWD/build/ayu-test"
 bash "$PWD/build/ayu-test/ayu.sh" "$INPUT"
 ```
 
@@ -61,20 +63,20 @@ python3 verify_literal_conflicts.py ./ayu-arena "$LEANCHECKER" "$CORPUS/bad/bad-
 
 [2027/1/1 10:00:11 JSTのデプロイ](https://github.com/leanprover/lean-kernel-arena/commit/af4cbec9706232708f9f113970d0c1cf4160cef3) の[公式順位表](https://arena.lean-lang.org/)と[結果JSON](https://arena.lean-lang.org/results.json)を確認した。固定入力はLean 4.38.0-rc1、lean4export 3.2.0、Mathlib全118,667,316行、SHA-256 `69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290`。手元の入力と一致する。`cb9adefe` から全515件の名前・期待判定・入力SHAの組に変更はなかった。
 
-| 順位 | 実装 | Mathlib公式命令数 | 公式の壁時計（秒） | selector 0節のローカル命令数 ÷ 公式命令数 |
+| 順位 | 実装 | Mathlib公式命令数 | 公式の壁時計（秒） | ayu-fixedのローカル命令数 ÷ 公式命令数 |
 |---:|---|---:|---:|---:|
-| 1 | leaner | 33,442,591,389 | 13.052 | 27.28 |
-| 2 | lojok | 63,969,359,240 | 24.416 | 14.26 |
-| 3 | lean-meat | 66,634,459,248 | 54.961 | 13.69 |
-| 4 | bee-lean | 73,983,220,605 | 65.269 | 12.33 |
-| 5 | diesis | 83,246,225,281 | 13.321 | 10.96 |
-| 6 | doppio | 99,098,323,919 | 60.680 | 9.21 |
-| 7 | pluplu | 155,721,086,509 | 3.333 | 5.86 |
-| 8 | sieve | 156,647,996,409 | 11.110 | 5.82 |
-| 9 | orleans | 167,121,885,119 | 6.003 | 5.46 |
-| 10 | lean-jl | 178,722,678,921 | 107.535 | 5.11 |
+| 1 | leaner | 33,442,591,389 | 13.052 | 26.43 |
+| 2 | lojok | 63,969,359,240 | 24.416 | 13.82 |
+| 3 | lean-meat | 66,634,459,248 | 54.961 | 13.27 |
+| 4 | bee-lean | 73,983,220,605 | 65.269 | 11.95 |
+| 5 | diesis | 83,246,225,281 | 13.321 | 10.62 |
+| 6 | doppio | 99,098,323,919 | 60.680 | 8.92 |
+| 7 | pluplu | 155,721,086,509 | 3.333 | 5.68 |
+| 8 | sieve | 156,647,996,409 | 11.110 | 5.64 |
+| 9 | orleans | 167,121,885,119 | 6.003 | 5.29 |
+| 10 | lean-jl | 178,722,678,921 | 107.535 | 4.95 |
 
-公式の並びは誤受理数、誤拒否数、Mathlibの命令数による仮想時間、保留数の順。右端はselectorの0節版で実測した912,458,990,797ユーザー空間命令を公式の命令数で割った目安。ホストや計測条件が異なり、時間比や予想順位には使えない。数値上で10位に並ぶには80.41%、首位には96.33%の削減が必要。ayuはArena未提出。
+公式の並びは誤受理数、誤拒否数、Mathlibの命令数による仮想時間、保留数の順。右端はayu-fixedで実測した884,031,008,417ユーザー空間命令を公式の命令数で割った目安。ホストや計測条件が異なり、時間比や予想順位には使えない。数値上で10位に並ぶには79.78%、首位には96.22%の削減が必要。ayuはArena未提出。
 
 ### 同一の計測方式で比べる
 
