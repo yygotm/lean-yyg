@@ -1,0 +1,45 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -1194,6 +1194,8 @@
+         Map stable, scratch;
+         std::unordered_map<Id,uint64_t> support;
+         uint64_t changes=0;
++        std::array<uint64_t,7> part_count{}, part_work{}, recorded_work{};
++        std::array<uint64_t,7> complete_work{};
+         Site site=Other;
+         struct Impact {uint64_t eligible=0, independent=0, walks=0;};
+         std::array<Impact,Count> impact{};
+@@ -1282,6 +1284,8 @@
+             for (int j=0;j<12;++j) std::cerr<<"reason "<<j<<" "<<events[j]<<" "<<reasons[j]<<"\n";
+             reset();
+             collect(stable,0);
++            for (size_t i=0;i<part_work.size();++i)
++                std::cerr<<"size_part "<<i<<" "<<part_count[i]<<" "<<part_work[i]<<" "<<recorded_work[i]<<" "<<complete_work[i]<<"\n";
+             const char* labels[]={"other","beta","iota","prefix","telescope","checked","binder","fused-beta","fused-type","scoped"};
+             for (unsigned i=0;i<Count;++i) {
+                 auto a=impact[i];
+--- a/inductive.hpp
++++ b/inductive.hpp
+@@ -1268,13 +1268,20 @@
+     struct Part {
+         BodyProfile& p;
+         uint64_t saved, before;
++        bool at_cache;
+         ~Part(){
+             if (saved) {
+-                p.impact[p.site].independent+=p.work-before;
++                auto n=p.work-before;
++                auto k=n==0?0:n==1?1:n<=3?2:n<=7?3:n<=23?4:n<=95?5:6;
++                ++p.part_count[k];
++                p.part_work[k]+=n;
++                if (at_cache) p.recorded_work[k]+=n;
++                if (std::uncaught_exceptions()==0) p.complete_work[k]+=n;
++                p.impact[p.site].independent+=n;
+                 p.changes=saved;
+             }
+         }
+-    } part{census,0,census.work};
++    } part{census,0,census.work,!batch_open_until_cache && e.op!=Op::Bound && !iterative_substitution};
+     if (census.changes && cutoff<=32 && e.loose<=64 &&
+         !(body_support(id) & (census.changes<<cutoff))) {
+         part.saved=census.changes;

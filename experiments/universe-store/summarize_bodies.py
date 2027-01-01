@@ -15,7 +15,7 @@ def percentage(n, d):
 
 
 def summarize(path):
-    tables = {name: {} for name in ("site", "reason", "subtree", "bin", "impact")}
+    tables = {name: {} for name in ("site", "reason", "subtree", "bin", "impact", "size_part")}
     single = {}
     top = []
     with path.open() as stream:
@@ -65,10 +65,26 @@ def summarize(path):
                     f"inconsistent dependency counts for {name}")
             require(walks or not eligible, f"work without a walk for {name}")
         changed_calls, affected_work, free_work = map(sum, zip(*impacts.values()))
+    sizes = tables["size_part"]
+    if sizes:
+        require(impacts and sizes.keys() == set("0123456"), "missing subtree size bins or impacts")
+        bounds = (0, 1, 2, 4, 8, 24, 96)
+        for i, lower in enumerate(bounds):
+            count, steps, at_cache, complete = sizes[str(i)]
+            require(count >= 0 and 0 <= at_cache <= steps and 0 <= complete <= steps,
+                    f"inconsistent subtree counts in bin {i}")
+            upper = bounds[i+1]-1 if i+1 < len(bounds) else work
+            require(lower*count <= steps <= upper*count, f"size outside bin {i}")
+        require(sum(row[1] for row in sizes.values()) == free_work, "subtree work disagrees with impacts")
+        large = sizes["5"][1] + sizes["6"][1]
+        recorded = sizes["5"][2] + sizes["6"][2]
     print(f"{path.name}  {keys:,} keys, {calls:,} walks, {work:,} steps, {skipped:,} root hits")
     if impacts:
         print(f"impact {changed_calls:,} walks, {free_work:,}/{affected_work:,} independent steps "
               f"({percentage(free_work, affected_work)} of eligible, {percentage(free_work, work)} of batch)")
+    if sizes:
+        print(f"size >=24 steps {large:,} ({percentage(large, free_work)} of independent), "
+              f"past cache threshold {recorded:,} ({percentage(recorded, work)} of batch)")
     print("top", *(f"{n}={percentage(sum(t[3] for t in top[:n]), work)}" for n in (1, 10, 100, 1000, 10000)))
     print("sites", *(f"{site}={percentage(row[2], work)}" for site, row in
                      sorted(sites.items(), key=lambda x: -x[1][2]) if row[2]))
