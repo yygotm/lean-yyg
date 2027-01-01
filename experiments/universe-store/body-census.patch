@@ -1,0 +1,345 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -1164,7 +1164,123 @@
+         levels.push_back({kind, polymorphic, sort, a, b});
+         return id;
+     }
++    // Diagnostic only. Each key is (call site, physical body ID).
++    // Scratch IDs get a fresh namespace per declaration attempt.
++    struct BodyProfile {
++        enum Site : unsigned { Other, Beta, Iota, Prefix, Telescope, Checked, Binder,
++                               FusedBeta, FusedType, Scoped, Count };
++        struct Entry {
++            uint64_t work=0, calls=0, changed=0, same=0, different_epoch=0, high=0;
++            uint64_t depth_work=0, budget_work=0, occupied_work=0;
++            Id epoch=0;
++            std::vector<Id> last;
++        };
++        struct Summary {
++            uint64_t calls=0, work=0, changed=0, same=0, different_epoch=0;
++            uint64_t bodies=0, once=0, repeated_work=0, changes_work=0, max_call=0;
++            void add(const Entry& e) {
++                ++bodies;
++                calls+=e.calls; work+=e.work; changed+=e.changed; same+=e.same;
++                different_epoch+=e.different_epoch;
++                if (e.calls==1) ++once;
++                else repeated_work+=e.work;
++                if (e.changed) changes_work+=e.work;
++                high(e.high);
++            }
++            void high(uint64_t n) { max_call=std::max(max_call,n); }
++        };
++        using Key = uint64_t;
++        using Map = std::unordered_map<Key,Entry>;
++        Map stable, scratch;
++        uint64_t serial=1, work=0, queries=0, hits=0, collisions=0, app_queries=0, app_found=0;
++        uint64_t app_misses=0, app_attempts=0, root_skips=0;
++        std::array<uint64_t,12> reasons{}, events{};
++        struct Subtree { uint64_t probes=0,hits=0,occupied=0,cost=0; };
++        std::array<Subtree,3> subtrees{};
++        struct Bin { uint64_t calls=0, work=0, queries=0, hits=0, collisions=0; };
++        std::array<Bin,7> bins{};
++        using Top = std::tuple<uint64_t,Key,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,
++                               uint64_t,uint64_t,uint64_t>;
++        std::vector<Top> best;
++        std::array<Summary,Count> totals{};
++        void collect(const Map& table, uint64_t gen) {
++            for (const auto& [key,e] : table) {
++                totals[key>>32].add(e);
++                Top t{e.work,key,gen,e.calls,e.changed,e.same,e.different_epoch,e.high,e.depth_work,e.budget_work,e.occupied_work};
++                auto less=std::greater<Top>{};
++                if (best.size()==10000) {
++                    if (t<=best.front()) continue;
++                    std::pop_heap(best.begin(),best.end(),less);
++                    best.pop_back();
++                }
++                best.push_back(t);
++                std::push_heap(best.begin(),best.end(),less);
++            }
++        }
++        void reset() {
++            collect(scratch,serial++);
++            scratch.clear();
++        }
++        struct Walk {
++            BodyProfile& owner;
++            Entry& entry;
++            unsigned reason;
++            uint64_t w,q,h,c;
++            Walk(BodyProfile& p, Site site, Id body, std::span<const Id> args,
++                 bool persistent, Id epoch, Id extent, unsigned why=0)
++                : owner(p), entry((persistent?p.stable:p.scratch)[(Key(site)<<32)|body]),
++                  reason(why),w(p.work),q(p.queries),h(p.hits),c(p.collisions) {
++                args=args.last(std::min<size_t>(args.size(),extent));
++                if (entry.calls) {
++                    if (entry.epoch!=epoch) ++entry.different_epoch;
++                    else if (std::equal(args.begin(),args.end(),entry.last.begin(),entry.last.end())) ++entry.same;
++                    else ++entry.changed;
++                }
++                ++entry.calls;
++                entry.epoch=epoch;
++                entry.last.assign(args.begin(),args.end());
++            }
++            ~Walk() {
++                auto n=owner.work-w;
++                if (reason==7) entry.depth_work+=n;
++                if (reason==8) entry.budget_work+=n;
++                if (reason==9) entry.occupied_work+=n;
++                entry.work+=n;
++                entry.high=std::max(entry.high,n);
++                auto& b=owner.bins[n==0?0:n<=16?1:n<=64?2:n<=128?3:n<=512?4:n<=4096?5:6];
++                ++b.calls; b.work+=n; b.queries+=owner.queries-q;
++                b.hits+=owner.hits-h; b.collisions+=owner.collisions-c;
++            }
++        };
++        void print() {
++            for (int i=0;i<3;++i) {
++                auto s=subtrees[i];
++                std::cerr<<"subtree "<<i<<" "<<s.probes<<" "<<s.hits<<" "<<s.occupied<<" "<<s.cost<<"\n";
++            }
++            for (int j=0;j<12;++j) std::cerr<<"reason "<<j<<" "<<events[j]<<" "<<reasons[j]<<"\n";
++            reset();
++            collect(stable,0);
++            const char* labels[]={"other","beta","iota","prefix","telescope","checked","binder","fused-beta","fused-type","scoped"};
++            for (unsigned i=0;i<Count;++i) {
++                auto v=totals[i];
++                std::cerr<<"site "<<labels[i]<<" "<<v.bodies<<" "<<v.calls<<" "<<v.work<<" "<<v.once
++                         <<" "<<v.repeated_work<<" "<<v.changed<<" "<<v.same<<" "<<v.different_epoch
++                         <<" "<<v.changes_work<<" "<<v.max_call<<"\n";
++            }
++            for (unsigned i=0;i<bins.size();++i) {
++                auto b=bins[i];
++                std::cerr<<"bin "<<i<<" "<<b.calls<<" "<<b.work<<" "<<b.queries<<" "<<b.hits<<" "<<b.collisions<<"\n";
++            }
++            std::cerr<<"apps "<<app_attempts<<" "<<app_misses<<" "<<app_queries<<" "<<app_found<<"\n";
++            std::cerr<<"batch "<<work<<" "<<queries<<" "<<hits<<" "<<collisions<<" "<<root_skips<<"\n";
++            std::sort(best.rbegin(),best.rend());
++            for (const auto& [n,key,gen,c,d,s,x,m,dep,bud,occ] : best)
++                std::cerr<<"body "<<labels[key>>32]<<" "<<Id(key)<<" "<<gen<<" "<<n<<" "<<c<<" "<<d<<" "<<s<<" "<<x<<" "<<m<<" "<<dep<<" "<<bud<<" "<<occ<<"\n";
++        }
++    };
++    mutable BodyProfile census;
+     void finish() const {
++        census.print();
+         std::cerr<<"groups="<<prefix_groups<<" trial calls="<<root_calls<<" stable="<<stable_calls<<" hits="<<root_hits<<" work="<<root_saved<<" promotions="<<promotions<<" terms="<<((1u<<28)-terms.bottom)<<" levels="<<((1u<<24)-levels.bottom)<<" args="<<persistent_args<<"\n";
+         if (quot_count != 0 && quot_count != quot_names.size()) throw Decline("incomplete quotient package");
+     }
+@@ -1192,6 +1308,7 @@
+         Json::require(!env.find(name), "duplicate declaration");
+     }
+     void set_params(const std::vector<Id>& params) {
++        census.reset();
+         if (++epoch == 0) {
+             std::fill(batch_calls.begin(), batch_calls.end(), BatchCall{});
+             std::fill(inference_cache.begin(), inference_cache.end(), Inferred{});
+@@ -1566,6 +1683,7 @@
+         if constexpr (application) op = Op::App;
+         SCOPE_TERM_ROLE(Other);
+         if (op == Op::App) c = terms[a].op == Op::App ? terms[a].c : a;
++        if (application && in_declaration) ++census.app_attempts;
+         Temporary* slot = nullptr;
+         if (in_declaration && intern_temporary && op != Op::Local) {
+             Id key = (a * 2654435761u) ^ (b * 2246822519u) ^ (c * 3266489917u) ^ (static_cast<Id>(op) * 668265263u);
+@@ -1601,8 +1719,13 @@
+                 }
+             }
+             cache_event(Cache::Temporary, false, slot->epoch == epoch);
++            if (application) ++census.app_misses;
+             if (stable_children(op, a, b, c)) {
+                 Id known = match_node(op, a, b, c);
++                if (application) {
++                    ++census.app_queries;
++                    if (known!=missing) ++census.app_found;
++                }
+                 if (known != missing) {
+                     *slot = {epoch, known};
+                     return known;
+@@ -1900,7 +2023,7 @@
+     Id project_type(Expr projection, unsigned depth, bool checked = false);
+     Id structure_telescope(Id type, Id structure, const Structure& info, unsigned depth);
+     Id parameter_domain(Id domain);
+-    Id open_many(Id id, std::span<const Id> values, unsigned depth);
++    Id open_many(Id id, std::span<const Id> values, unsigned depth, BodyProfile::Site site=BodyProfile::Other);
+     Id open_batch_term(Id id, std::span<const Id> values, Id cutoff, unsigned depth);
+     Id open_batch_uncached(Id id, std::span<const Id> values, Id cutoff, unsigned depth);
+     Id reduce_beta_group(Id expression, unsigned depth, bool delta);
+@@ -1918,18 +2041,27 @@
+             --batch_open_until_cache;
+             return reduce();
+         }
++        ++census.queries;
++        auto leaf=[&](Id child){return terms[child].loose<=cutoff || terms[child].op==Op::Bound;};
++        const auto& node=terms[id];
++        auto& sub=census.subtrees[fused?2:node.op==Op::App && leaf(node.a) && leaf(node.b)?0:1];
++        ++sub.probes;
+         Id binder = (cutoff << 1) | static_cast<Id>(fused);
+         Id key = (id * 2654435761u) ^ (binder * 2246822519u);
+         auto* table = batch_open_cache_bits == 12 ? batch_open_cache.data() : wide_batch_open_cache.data();
+         auto& slot = table[key >> (32 - batch_open_cache_bits)];
+         if (slot.stamp == batch_open_stamp && slot.term == id && slot.binder == binder) {
+             cache_event(Cache::BatchOpen, true, true);
++            ++sub.hits; ++census.hits;
+             ++reused_batch_open;
+             return slot.result;
+         }
++        if (slot.stamp == batch_open_stamp) { ++sub.occupied; ++census.collisions; }
++        auto start_work=census.work;
+         if (measure_batch_calls && slot.stamp == batch_open_stamp) ++measured_batch_collisions;
+         cache_event(Cache::BatchOpen, false, slot.stamp == batch_open_stamp);
+         Id result = reduce();
++        sub.cost+=census.work-start_work;
+         slot = {batch_open_stamp, id, binder, result};
+         return result;
+     }
+@@ -2081,6 +2213,7 @@
+             if (fuel <= 1 || spine_fuel_floor - fuel >= spine_grace) throw SpineSearchLimit{};
+         }
+         if (profiling) ++profiling->work[static_cast<size_t>(work)];
++        if (work==Work::BatchSubstitute) ++census.work;
+         if (measure_steps) ++measured_steps[static_cast<size_t>(work)];
+         --fuel;
+     }
+@@ -2989,7 +3122,7 @@
+         if (p.count > 1) ++prefix_groups;
+         const auto args = std::span(p.values).first(p.count);
+         p.count = 0;
+-        Id exposed = open_many(body, args, depth + 1);
++        Id exposed = open_many(body, args, depth + 1, BodyProfile::Prefix);
+         if (cancel_whnf) return interrupted_whnf(original);
+         Id result = whnf(exposed, depth, delta, hold);
+         // Cover the entire speculative walk, including the reduction that
+@@ -3101,7 +3234,7 @@
+                         if (profiling) ++profiling->beta;
+                         p.values[p.count++] = e.b;
+                         ++prefix_groups;
+-                        Id reduced = open_many(terms[head].b, std::span(p.values).first(p.count), depth + 1);
++                        Id reduced = open_many(terms[head].b, std::span(p.values).first(p.count), depth + 1, BodyProfile::Prefix);
+                         if (cancel_whnf) return interrupted_whnf(id);
+                         id = reduced;
+                         continue;
+@@ -3853,6 +3986,8 @@
+     Id open_telescope(Id expression, std::span<const Id> arguments, unsigned depth) {
+         const auto used = std::min<size_t>(terms[expression].loose, arguments.size());
+         if (used == 0) return expression;
++        BodyProfile::Walk walk(census,BodyProfile::Scoped,expression,arguments,
++                               in_declaration && durable(expression),epoch,terms[expression].loose);
+         return rewrite_deep<Work::BatchSubstitute>(expression, 0, 0, depth, arguments.last(used));
+     }
+     void check_scoped_input(Id term, Id expected, unsigned depth) {
+@@ -4368,11 +4503,12 @@
+     }
+     // Substitute only into the declaration, never into the caller's arguments.
+     // Each traversal gets a fresh stamp for its cutoff-sensitive DAG cache.
+-    Id open_specialized(Id body, const Decl& d, Id start, std::span<const Id> args, unsigned depth) {
++    Id open_specialized(Id body, const Decl& d, Id start, std::span<const Id> args, unsigned depth, BodyProfile::Site site=BodyProfile::FusedType) {
+         if (args.empty() || !terms[body].loose)
+             return instantiate<false>(body, d.params, start, depth);
+         BatchVisitCounter measure(*this);
+         begin_batch_open();
++        BodyProfile::Walk walk(census,site,body,args,in_declaration && durable(body),epoch,terms[body].loose);
+         return specialize_and_open(body, d.params, start, args, 0, depth);
+     }
+     Id infer_application_telescope(Id id, unsigned depth) {
+@@ -4420,7 +4556,7 @@
+             if (keep == 0) return expression;
+             auto values = std::span(arguments).subspan(applied - keep, keep);
+             if (keep == 1) return open_at(OpenSite::Apply, expression, values.front(), depth + 1);
+-            return open_many(expression, values, depth + 1);
++            return open_many(expression, values, depth + 1, BodyProfile::Telescope);
+         };
+         for (size_t i = count; i > 0; --i) {
+             auto binder = terms[cursor_type];
+@@ -4498,7 +4634,7 @@
+         size_t keep = std::min<size_t>(values.size(), terms[id].loose);
+         if (!keep) return id;
+         if (keep == 1) return open_at(site, id, values.back(), depth);
+-        return open_many(id, values.last(keep), depth);
++        return open_many(id, values.last(keep), depth, site==OpenSite::Binder ? BodyProfile::Binder : BodyProfile::Checked);
+     }
+     void check_lambda_sequence(Id& term, Id& expected, unsigned depth) {
+         std::array<Id, telescope_chunk> locals;
+--- a/inductive.hpp
++++ b/inductive.hpp
+@@ -916,7 +916,7 @@
+             body = binder.b;
+         }
+         ++simultaneous_iota;
+-        return open_many(instantiate(body, constant(rec).params, rec.b, depth + 1), prefix, depth + 1);
++        return open_many(instantiate(body, constant(rec).params, rec.b, depth + 1), prefix, depth + 1, BodyProfile::Iota);
+     }
+     Id rhs = instantiate(rule->rhs, constant(rec).params, rec.b, depth + 1);
+     rhs = apply_all(rhs, prefix);
+@@ -1022,7 +1022,7 @@
+             terms[body].polymorphic && terms[body].loose) {
+             Id concrete = instantiate<true,true>(body, definition->params, term.b, depth + 1);
+             if (concrete == missing) {
+-                Id result = open_specialized(body, *definition, term.b, spine_arguments.first(consumed), depth + 1);
++                Id result = open_specialized(body, *definition, term.b, spine_arguments.first(consumed), depth + 1, BodyProfile::FusedBeta);
+                 for (Id arg : spine_arguments.subspan(consumed)) result = apply(result, arg);
+                 ++simultaneous_beta;
+                 return result;
+@@ -1036,7 +1036,7 @@
+         if (profiling && result != missing) ++profiling->beta_closures;
+     }
+     if (result == missing) {
+-        result = open_many(body, spine_arguments.first(consumed), depth + 1);
++        result = open_many(body, spine_arguments.first(consumed), depth + 1, BodyProfile::Beta);
+         for (Id argument : spine_arguments.subspan(consumed)) result = apply(result, argument);
+     }
+     ++simultaneous_beta;
+@@ -1191,7 +1191,7 @@
+     }
+ }
+
+-inline Id Kernel::open_many(Id id, std::span<const Id> values, unsigned depth) {
++inline Id Kernel::open_many(Id id, std::span<const Id> values, unsigned depth, BodyProfile::Site site) {
+     SCOPE_TERM_ROLE(Substitute);
+     BatchVisitCounter measure(*this);
+     if (trim_batch_open) {
+@@ -1202,17 +1202,28 @@
+         values = values.last(std::min<size_t>(extent, values.size()));
+         if (values.size() == 1) return open(id, values.front(), 0, depth);
+     }
++    unsigned why=0;
+     auto compute = [&] {
++        struct Cost {
++            BodyProfile& p;
++            unsigned why;
++            uint64_t before;
++            ~Cost(){ ++p.events[why]; p.reasons[why]+=p.work-before; }
++        } cost{census,why,census.work};
+         begin_batch_open();
++        BodyProfile::Walk walk(census,site,id,values,in_declaration && durable(id),epoch,terms[id].loose,why);
+         return open_batch_term(id, values, 0, depth);
+     };
+     if (batch_calls.empty() || !in_declaration || iterative_substitution || spine_expired ||
+-        depth >= max_depth || terms[id].op == Op::Bound) return compute();
++        depth >= max_depth || terms[id].op == Op::Bound) {
++        why=iterative_substitution?1:spine_expired?2:terms[id].op==Op::Bound?3:4;
++        return compute();
++    }
+
+     // A free index selects from the end. Extra outer arguments cannot
+     // affect the result once every free index is covered.
+     const size_t count = std::min<size_t>(values.size(), terms[id].loose);
+-    if (!count || count > batch_call_limit || count > batch_call_capacity) return compute();
++    if (!count || count > batch_call_limit || count > batch_call_capacity) { why=!count?5:6; return compute(); }
+     const auto key = values.last(count);
+     Id hash = id * 2654435761u;
+     for (Id arg : key) hash = (hash ^ arg) * 2246822519u;
+@@ -1225,12 +1236,15 @@
+         if ((depth <= slot.depth || slot.work <= max_depth - depth) &&
+             fuel > slot.work && fuel - slot.work > spine_fuel_floor) {
+             fuel -= slot.work;
++            ++census.root_skips;
+             ++reused_batch_calls;
+             charged_batch_work += slot.work;
+             return slot.result;
+         }
++        why=(depth > slot.depth && slot.work > max_depth-depth)?7:8;
+         return compute();
+     }
++    why=slot.epoch==epoch?9:10;
+     const unsigned before = fuel;
+     Id result = compute();
+     if (!spine_expired) {
