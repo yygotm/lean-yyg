@@ -5,14 +5,16 @@ Lean 4 の NDJSON エクスポートを検査する、独立した C++20 チェ�
 
 ## 採点対象の検査状況
 
-2027/1/1、[名前検索の重複を省き、射影を展開前に比較する実験版](experiments/conversion-paths/README.md)で、公式デプロイ `cb9adefe` の採点対象503件をLinuxで全件実行した。**期待判定と一致421件、保留82件、誤受理・誤拒否・未実行は各0件。** 全入力のバイト数とSHA-256を公式記録と照合した。[503件の判定表](experiments/conversion-paths/early-matrix.tsv)と[ビルド手順](experiments/conversion-paths/README.md#linuxでの再現)を公開した。標準ビルドは変更していない。公式順位は未取得。
+2027/1/1、[簡約の要否を宣言登録時に記録し、深い適用をスタックで検査する実験版frames](experiments/rigid-heads/README.md)で、公式デプロイ `cb9adefe` の採点対象503件をLinuxで全件実行した。**期待判定と一致424件、保留79件、誤受理・誤拒否・未実行は各0件。** 全入力のバイト数とSHA-256を公式記録と照合した。[503件の判定表](experiments/rigid-heads/frames-matrix.tsv)と[ビルド手順](experiments/rigid-heads/README.md#linuxでの再現)を公開した。標準ビルドは変更していない。公式順位は未取得。
 
 | 対象 | 受理 | 拒否 | 保留 |
 |---|---:|---:|---:|
-| 正例268件 | 255 | 0 | 13 |
+| 正例268件 | 258 | 0 | 10 |
 | 反例235件 | 0 | 166 | 69 |
 
-[深さ1,024の比較基準](experiments/depth-comparison/matrix.tsv)から、`perf/shared-type-nested` とNavier–Stokes/Eulerの2件が保留から受理に変わった。Mathlib全820,355宣言とNavier全126,468宣言を同一バイナリで受理。小規模493件に含まれない正例10件のうち8件を受理し、ConLecheとReachabilityは作業量上限で保留。判定自由の12件は集計に含めない。
+[深さ1,024の比較基準](experiments/depth-comparison/matrix.tsv)から[射影比較を追加したearly](experiments/conversion-paths/README.md)で2件、framesでさらに `perf/args-before-unfold-tree`、`perf/beta-ladder`、`perf/church-numerals` の3件が保留から受理に変わった。Mathlib全820,355宣言とNavier全126,468宣言を同一バイナリで受理。小規模493件に含まれない正例10件のうち8件を受理し、ConLecheとReachabilityは作業量上限で保留。判定自由の12件は集計に含めない。
+
+[全体計測](experiments/rigid-heads/README.md#命令数の比較)ではearlyが957,496,546,596 Ir。同じLinuxホストのCallgrindで測った固定6位doppioの9.66倍。framesは24定理の依存閉包でearlyから3.25%減り、doppioの7.44倍だった。全体での改善幅は計測中。
 
 ### リテラル検査を追加した版の記録
 
