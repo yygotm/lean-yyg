@@ -23,6 +23,8 @@ python3 verify_literal_conflicts.py ./scopecheck-arena "$LEANCHECKER" "$CORPUS/b
 
 ## 上位実装との比較
 
+**2027/1/1、型推論と型変換を統合した `joint` は採用見送り。** 固定Mathlib全820,355宣言を受理し、小規模493件の判定を維持したが、全体Irは `manifest` から3.05%増えた。6位doppioと同じCallgrindで測ると差は10.66倍から10.98倍に広がった。[全体の内訳と検査結果](experiments/universe-store/README.md#全体での採否)を参照。公式順位は未取得。
+
 [2027/1/1 10:00:11 JSTのデプロイ](https://github.com/leanprover/lean-kernel-arena/commit/af4cbec9706232708f9f113970d0c1cf4160cef3) の[公式順位表](https://arena.lean-lang.org/)と[結果JSON](https://arena.lean-lang.org/results.json)を確認した。固定入力はLean 4.38.0-rc1、lean4export 3.2.0、Mathlib全118,667,316行、SHA-256 `69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290`。手元の入力と一致する。`cb9adefe` から全515件の名前・期待判定・入力SHAの組に変更はなかった。
 
 | 順位 | 実装 | Mathlib公式命令数 | 公式の壁時計（秒） | manifestのIr ÷ 公式命令数 |
@@ -42,6 +44,12 @@ python3 verify_literal_conflicts.py ./scopecheck-arena "$LEANCHECKER" "$CORPUS/b
 
 ### 同一の計測方式で比べる
 
+| 固定Mathlib全体 | Callgrind 3.26.0 Ir | doppio比 |
+|---|---:|---:|
+| 6位 doppio | 99,095,738,329 | 1.00 |
+| Scopecheck manifest | 1,056,088,094,752 | 10.66 |
+| Scopecheck joint | 1,088,336,529,666 | 10.98 |
+
 固定Mathlib全体を同じLinux機で、同じCallgrind 3.26.0を使って読み取りから終了まで検査した。6位のdoppioは **99,095,738,329 Ir**、Scopecheckの基準版manifestは **1,056,088,094,752 Ir**。差は **10.66倍**。doppioの値まで90.62%の削減が必要になる。doppioのIrと公式値の差は−0.00261%。両者が近かったのはこの実行での観測で、別実装の換算係数には使わない。doppioはCPU 4、manifestはCPU 10。どちらも単一コア、15 GiB枠。
 
 2027/1/1に同一Linux機、CPU 8固定、メモリ上限15 GiB、スワップなしで1本ずつ実行。入力は上記の固定Mathlib全体。全件を先頭から検査し、すべて受理した。ネットワークを分離し、入力は読み取り専用。GNU timeの測定は隔離内から行い、CPUはuser＋sys。各1回で他コアの負荷が異なるため、時間の小差から改善幅を判定しない。
@@ -54,6 +62,7 @@ python3 verify_literal_conflicts.py ./scopecheck-arena "$LEANCHECKER" "$CORPUS/b
 | Scopecheck joint | 247.04 | 247.11 | 3,919,604 | 3.95 |
 | Scopecheck direct | 251.60 | 251.77 | 3,921,896 | 4.02 |
 | Scopecheck solo | 228.34 | 228.37 | 3,921,976 | 3.65 |
+| Scopecheck arith | 239.63 | 239.65 | 3,919,592 | 3.83 |
 
 lean-meatは登録版 `d06de69` の既存の[ローカルビルド](../../README.md)（SHA-256 `2a5cd32ed22b454a11c6af498ca45624dafe9fa3d8d47cded578a1b115c3774f`）。公式実行方法で起動した。公開PGOデータの適合は857関数中508関数。Callgrind下では命令セット要件により起動を保留するため、Ir比較には使わない。doppioは登録版 `83734e6` の公式指定ハッシュに一致する実行ファイルを用いた。
 
