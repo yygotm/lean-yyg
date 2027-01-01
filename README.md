@@ -5,14 +5,14 @@ Lean 4 の NDJSON エクスポートを検査する、独立した C++20 チェ�
 
 ## 採点対象の検査状況
 
-2027/1/1、[深さ1,024の実験用比較基準](experiments/depth-comparison/README.md)で、公式デプロイ `cb9adefe` の採点対象503件をLinuxで全件実行した。**期待判定と一致419件、保留84件、誤受理・誤拒否・未実行は各0件。** 全入力のバイト数とSHA-256を公式記録と照合した。[503件の判定表](experiments/depth-comparison/matrix.tsv)を参照。公式順位は未取得で、通常ビルドは変更していない。
+2027/1/1、[名前検索の重複を省き、射影を展開前に比較する実験版](experiments/conversion-paths/README.md)で、公式デプロイ `cb9adefe` の採点対象503件をLinuxで全件実行した。**期待判定と一致421件、保留82件、誤受理・誤拒否・未実行は各0件。** 全入力のバイト数とSHA-256を公式記録と照合した。[503件の判定表](experiments/conversion-paths/early-matrix.tsv)と[ビルド手順](experiments/conversion-paths/README.md#linuxでの再現)を公開した。標準ビルドは変更していない。公式順位は未取得。
 
 | 対象 | 受理 | 拒否 | 保留 |
 |---|---:|---:|---:|
-| 正例268件 | 253 | 0 | 15 |
+| 正例268件 | 255 | 0 | 13 |
 | 反例235件 | 0 | 166 | 69 |
 
-小規模493件に含まれない正例10件のうち、Mathlibを含む7件を受理。ConLeche、Reachability、Navier–Stokes/Eulerは作業量上限で保留。判定自由の12件は集計に含めない。
+[深さ1,024の比較基準](experiments/depth-comparison/matrix.tsv)から、`perf/shared-type-nested` とNavier–Stokes/Eulerの2件が保留から受理に変わった。Mathlib全820,355宣言とNavier全126,468宣言を同一バイナリで受理。小規模493件に含まれない正例10件のうち8件を受理し、ConLecheとReachabilityは作業量上限で保留。判定自由の12件は集計に含めない。
 
 ### リテラル検査を追加した版の記録
 
@@ -905,7 +905,7 @@ con-lecheの公式SHA-256は `18657ec210a349c4d817057beba0a827c10dcb23c500e79787
 
 同じcon-leche依存閉包（SHA-256 `0f055ebd9fd7dc9c1a02c619a4ad38b33f8a87eb24c86b7e11c3241e55ecb4c7`）の診断用再プレイを64M workで行うと、停止宣言の検査は一括βと逐次βの両方で受理した。一括βでは一括代入23,673,947 work、WHNF 5,297,357 work、ι簡約3,249,587 workだった。検証済みリカーサの選ばれた枝だけを開く試作や、束縛環境を保持する有限Bool評価器も比較した。いずれも通常構成でのcon-leche全体受理は未確認。ログは `profile/window-diagnostics-clean/`、`profile/checked-minor-beta/`、`profile/closed-boolean-vm-port/`。
 
-2027/1/1、[公式Navier–Stokes/Eulerテスト](https://arena.lean-lang.org/test/navier-stokes-euler/)の入力を生成し、公式ハッシュが一致した。深さ1,024の比較基準は20,448,841行目の `EulerMeanVariationalInverse.StrongMeanEvolution` で作業量上限に達した。[入力と検査の記録](experiments/depth-comparison/README.md#採点対象503件)を参照。
+2027/1/1、[公式Navier–Stokes/Eulerテスト](https://arena.lean-lang.org/test/navier-stokes-euler/)の入力を生成し、公式ハッシュが一致した。深さ1,024の比較基準は20,448,841行目の `EulerMeanVariationalInverse.StrongMeanEvolution` で作業量上限に達した。[名前検索と射影を変更した実験版](experiments/conversion-paths/README.md)では全件受理した。[入力と検査の記録](experiments/depth-comparison/README.md#採点対象503件)を参照。
 
 ### 全体の失敗試行と代表入力
 

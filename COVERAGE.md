@@ -1,6 +1,6 @@
 # 固定Arena入力の判定と停止理由
 
-> このページは `9b85914` と `a78b199` の記録。2027/1/1の深さ1,024の実験構成ではNavier–Stokes/Eulerを含む全件を実行した。[判定表](experiments/depth-comparison/matrix.tsv)と[集計](experiments/depth-comparison/README.md#採点対象503件)を参照。
+> このページは `9b85914` と `a78b199` の記録。2027/1/1の射影比較版ではNavier–Stokes/Eulerを含む全件を実行した。[判定表](experiments/conversion-paths/early-matrix.tsv)と[集計](experiments/conversion-paths/README.md#判定と速度)を参照。
 
 [公式テスト定義](https://github.com/leanprover/lean-kernel-arena/tree/cb9adefe39a8b3a42d32e19212dfa4da45fa6ea8/tests) の採点対象503件（正268、反235）。判定自由の12件は除外。基準版は `9b85914`、変更版はリテラル検査追加版 `a78b199`。入力は実行した502件のSHA-256を公式記録と照合し、表には先頭16桁を掲載。未実行分は公式の期待ハッシュのみ。参照列は同じ公開記録の公式Leanチェッカーで、対象外は設定による実行省略を表す。
 
