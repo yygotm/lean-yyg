@@ -33,4 +33,14 @@ def dataCase (x : data 0) (_ : data 1) : data 0 := x
 def typeCase (x : kind a) (_ : kind b) : kind a := x
 def higherCase (x : container kind) (_ : container diff) : container kind := x
 
+-- Both proofs inhabit True even when the preceding argument changes.
+-- The wrong local differs only in that argument modulo proof irrelevance.
+axiom markNat : Nat → True → Type
+axiom markProp : Prop → True → Type
+
+def markNatCase (x : markNat 0 first) (_ : markNat 1 first) :
+    markNat 0 second := x
+def markPropCase (x : markProp True first) (_ : markProp (True ∧ True) first) :
+    markProp True second := x
+
 end ScopecheckManifest

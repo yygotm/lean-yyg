@@ -86,8 +86,10 @@ def main():
     if build.returncode:
         raise RuntimeError(build.stdout + build.stderr)
     counts = Counter()
+    results = []
     options = [o for o in args.checker_arg if not o.startswith("--spine-work=")]
-    for case in ("prop", "nat", "ctor", "after", "partial", "data", "type", "higher"):
+    for case in ("prop", "nat", "ctor", "after", "partial", "data", "type", "higher",
+                 "markNat", "markProp"):
         exported = run(tools / "leanexport", module, "--", "ScopecheckManifest." + case + "Case")
         exported.check_returncode()
         original = [json.loads(s) for s in exported.stdout.splitlines()]
@@ -109,16 +111,19 @@ def main():
                 if name == "fake-theorem" and codes[-1] != 1:
                     raise RuntimeError("non-propositional theorem was not rejected")
                 counts[codes[-1]] += 1
+                results.append(dict(case=path.stem, limit=limit, lean=ref.returncode,
+                                    baseline=codes[0], candidate=codes[1]))
                 if not expected and limit == 4096:
                     m = re.search(r"manifest thm=(\d+) saturated=(\d+)", result.stderr)
                     if not m or codes[-1] != 0:
                         raise RuntimeError(result.stderr[:400])
                     skips = tuple(map(int, m.groups()))
                     print(case, skips)
-                    if case in ("prop", "nat", "partial", "after") and not skips[0]:
+                    if case in ("prop", "nat", "partial", "after", "markNat", "markProp") and not skips[0]:
                         raise RuntimeError("theorem path not exercised")
                     if case == "ctor" and not skips[1]:
                         raise RuntimeError("saturated constructor path not exercised")
+    (out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
     print(dict(counts))
 
 
