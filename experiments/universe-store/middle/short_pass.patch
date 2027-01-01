@@ -1,0 +1,38 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -4,2 +4,3 @@
+ #include "json.hpp"
++#include <cstdlib>
+
+@@ -557,2 +558,3 @@
+ private:
++#include "short_pass.hpp"
+     void verify_declaration_body(const Decl& declaration) {
+@@ -560,5 +562,11 @@
+         const bool preferred = prefer_proof_conversion && !(recursive_proof_types && eta_proof_fields);
++        bool tried_short = false;
+         auto probe = [&] {
+-            return check_preferred_proofs(declaration) ||
+-                   (prioritize_retries && check_priority_retries(declaration));
++            if (check_preferred_proofs(declaration)) return true;
++            if (!prioritize_retries) return false;
++            if (short_limit && !tried_short && first_failure == AttemptFailure::Work) {
++                tried_short = true;
++                if (try_short_pass(declaration)) return true;
++            }
++            return check_priority_retries(declaration);
+         };
+@@ -1167,2 +1175,5 @@
+     void finish() const {
++        std::cerr<<"pass limit="<<short_limit<<" sweeps="<<sweeps<<" rescued="<<rescued
++                 <<" trials="<<trials<<" short_work="<<short_work<<" checks="<<attempts_total
++                 <<" ok_work="<<work_ok<<" failed_work="<<work_failed<<"\n";
+         std::cerr<<"manifest thm="<<theorem_skips<<" saturated="<<saturated_skips<<"\n";
+@@ -1361,2 +1372,3 @@
+             pending_closed_input_profile.clear();
++            record_work(false);
+             end_declaration(saved);
+@@ -1368,2 +1380,3 @@
+         pending_closed_input_profile.clear();
++        record_work(true);
+         end_declaration(saved);

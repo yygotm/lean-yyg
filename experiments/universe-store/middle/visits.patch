@@ -1,0 +1,55 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -4,2 +4,4 @@
+ #include "json.hpp"
++#include <fstream>
++#include <cstdlib>
+
+@@ -1334,2 +1336,3 @@
+
++#include "visits.hpp"
+     void check_body(const Decl& declaration) {
+@@ -1338,2 +1341,3 @@
+         testing_body = true;
++        start_visits(declaration);
+         CheckAttemptTimer attempt{measure_check_attempts ? &current_check_attempt() : nullptr, fuel,
+@@ -1361,2 +1365,3 @@
+             pending_closed_input_profile.clear();
++            finish_visits(declaration, false);
+             end_declaration(saved);
+@@ -1368,2 +1373,3 @@
+         pending_closed_input_profile.clear();
++        finish_visits(declaration, true);
+         end_declaration(saved);
+@@ -2222,2 +2228,3 @@
+     void step(unsigned depth, Work work = Work::Other) {
++        if (visits.active) visits.substitute += (work == Work::Open || work == Work::BatchSubstitute);
+         if (profiling && depth > profiling->deepest) {
+@@ -3090,2 +3097,3 @@
+     Id whnf(Id id, unsigned depth, bool delta, bool hold = false) {
++        if (visits.active) ++visits.whnf;
+         SCOPE_TERM_ROLE(Inspect);
+@@ -3335,2 +3343,3 @@
+     bool compare(Id a, Id b, unsigned depth, bool proofs, bool delta) {
++        if (visits.active) ++visits.compare;
+         SCOPE_TERM_ROLE(Inspect);
+@@ -4159,2 +4168,3 @@
+     void check_type(Id term, Id expected, unsigned depth) {
++        if (visits.active) ++visits.check;
+         SCOPE_TERM_ROLE(Inspect);
+@@ -4421,2 +4431,3 @@
+     Id infer_checked_term(Id id, unsigned depth) {
++        if (visits.active) ++visits.checked;
+         SCOPE_TERM_ROLE(Inspect);
+@@ -4477,2 +4488,3 @@
+     Id infer(Id id, unsigned depth) {
++        if (visits.active) { ++visits.infer; visits.inferred.insert(id); visits.input += id < source_terms; }
+         SCOPE_TERM_ROLE(Inspect);
+@@ -4514,2 +4526,3 @@
+     Id infer_uncached(Id id, unsigned depth) {
++        if (visits.active) ++visits.miss;
+         record_deep_inference(id, depth);
+@@ -4637,2 +4650,3 @@
+             Id argument = spine[i - 1];
++            if (visits.active) ++visits.applied;
+             check_type(argument, materialize(binder.a), depth + 1);

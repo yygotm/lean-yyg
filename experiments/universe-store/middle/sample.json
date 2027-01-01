@@ -1,0 +1,146 @@
+[
+  {
+    "band": 0,
+    "ns": 148519,
+    "original": 1968783,
+    "name": "Std.DTreeMap.Internal.Impl.get!_inter_of_contains_eq_false_left"
+  },
+  {
+    "band": 0,
+    "ns": 148508,
+    "original": 4478368,
+    "name": "MeasureTheory.setIntegral_toReal_rnDeriv_mul"
+  },
+  {
+    "band": 0,
+    "ns": 140544,
+    "original": 2267487,
+    "name": "Cardinal.SharplyLT.exists_of_pair"
+  },
+  {
+    "band": 0,
+    "ns": 606948,
+    "original": 2715584,
+    "name": "_private.Mathlib.Combinatorics.Enumerative.Pentagonal.PowerSeries.0.Pentagonal.tendsto_order_pow_mul_prod_one_sub_pow._proof_1_1"
+  },
+  {
+    "band": 0,
+    "ns": 175419,
+    "original": 2482229,
+    "name": "CategoryTheory.ShortComplex.mapToComposableArrows_id"
+  },
+  {
+    "band": 0,
+    "ns": 361057,
+    "original": 333962,
+    "name": "ContinuousLinearMap.eventually_nhds_zero_mapsTo"
+  },
+  {
+    "band": 0,
+    "ns": 287028,
+    "original": 2152922,
+    "name": "MeasurableEquiv.IicProdIoi._proof_1"
+  },
+  {
+    "band": 0,
+    "ns": 106309,
+    "original": 2137920,
+    "name": "Matrix.lieConj._proof_2"
+  },
+  {
+    "band": 0,
+    "ns": 159218,
+    "original": 1750749,
+    "name": "CochainComplex.mappingCone.inr_snd"
+  },
+  {
+    "band": 0,
+    "ns": 151594,
+    "original": 1285275,
+    "name": "AddSubgroup.map_eq_bot_iff"
+  },
+  {
+    "band": 0,
+    "ns": 200687,
+    "original": 2461953,
+    "name": "_private.Mathlib.CategoryTheory.Monoidal.Internal.FunctorCategory.0.CategoryTheory.Monoidal.ComonFunctorCategoryEquivalence.inverse._proof_1"
+  },
+  {
+    "band": 0,
+    "ns": 895269,
+    "original": 4645058,
+    "name": "MonoidHom.mulExact_iff_of_surjective_of_bijective_of_injective"
+  },
+  {
+    "band": 1,
+    "ns": 1094031,
+    "original": 1733722,
+    "name": "_private.Batteries.Data.BinaryHeap.WF.0.Batteries.BinaryHeap.InSubtree.le._proof_1_2"
+  },
+  {
+    "band": 1,
+    "ns": 1154044,
+    "original": 2551779,
+    "name": "CategoryTheory.MorphismProperty.Comma.forgetFullyFaithful._proof_1"
+  },
+  {
+    "band": 1,
+    "ns": 2213872,
+    "original": 4016430,
+    "name": "Rep.FiniteCyclicGroup.groupHomologyπEven_eq_zero_iff"
+  },
+  {
+    "band": 1,
+    "ns": 2299162,
+    "original": 2670908,
+    "name": "_private.Mathlib.NumberTheory.Transcendental.Lindemann.AlgebraicPart.0.LindemannWeierstrass.lift_eq_sum_classSumBasis_repr"
+  },
+  {
+    "band": 1,
+    "ns": 1165536,
+    "original": 2327810,
+    "name": "CategoryTheory.tensorRightHomEquiv_symm_coevaluation_comp_whiskerRight"
+  },
+  {
+    "band": 1,
+    "ns": 1421225,
+    "original": 3830318,
+    "name": "MeasureTheory.unifIntegrable_of"
+  },
+  {
+    "band": 1,
+    "ns": 1896476,
+    "original": 4564196,
+    "name": "ContMDiff.clm_postcomp"
+  },
+  {
+    "band": 1,
+    "ns": 3312872,
+    "original": 4225541,
+    "name": "LinearMap.intrinsicStar_rTensor"
+  },
+  {
+    "band": 1,
+    "ns": 1121463,
+    "original": 717776,
+    "name": "Lean.Grind.IntModule.OfNatModule.sub_eq_add_neg"
+  },
+  {
+    "band": 1,
+    "ns": 1273057,
+    "original": 4230393,
+    "name": "LinearMap.GeneralLinearGroup.congrLinearEquiv_trans"
+  },
+  {
+    "band": 1,
+    "ns": 1612374,
+    "original": 4293515,
+    "name": "SSet.prodStdSimplex₁.filtration.isPushout"
+  },
+  {
+    "band": 1,
+    "ns": 3020915,
+    "original": 1078296,
+    "name": "RootPairing.Base.cartanMatrix_mem_of_ne"
+  }
+]
