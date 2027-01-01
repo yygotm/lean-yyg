@@ -1,0 +1,25 @@
+# A rule consumes a term and a substitution environment.
+# visit <field> <number of binders introduced on that edge>
+# variable looks up a de Bruijn index. emit rebuilds the original constructor.
+rule Bound
+  variable
+rule App
+  visit b 0
+  visit a 0
+  emit
+rule Pi
+  visit b 1
+  visit a 0
+  emit
+rule Lam
+  visit b 1
+  visit a 0
+  emit
+rule Let
+  visit c 1
+  visit b 0
+  visit a 0
+  emit
+rule Proj
+  visit c 0
+  emit

@@ -5,6 +5,10 @@ Lean 4 の NDJSON エクスポートを検査する、独立した C++20 チェ�
 
 **ayu** の通常ビルドは `make -j1`、実行は `./ayu export.ndjson`。Arena向けは `make -j1 ayu-arena` で作成し、`AYU_BINARY=./ayu-arena sh run-arena.sh export.ndjson` で起動する。旧ビルドターゲットと `SCOPECHECK_BINARY` も互換用に残し、両方の変数が設定された場合は `AYU_BINARY` を優先する。改名前の計測値、実行ファイルのハッシュとログの保存先は当時の記録。
 
+## 首位・TOP10までの差
+
+[マルチスレッドと独自言語を試した全体比較](experiments/parallel-vm/README.md)（[測定値](experiments/parallel-vm/results.tsv)・[再現手順](experiments/parallel-vm/REPRODUCE.md)）。2027/1/1に同じLinuxホスト・物理4コア・15 GiBで固定Mathlib全体を検査した。ayu-fixedの命令数は、登録版をローカルで動かした **1位leanerの21.12倍、10位lean-jlの4.97倍**。全試作が全体を受理した。4スレッドでは同一バイナリの1スレッド比で経過時間が18.89%短縮し、総命令数は86.84%増加。代入を独自言語で実行した3構成でも固定版より命令数が増えた。今回の方式では首位を狙える根拠が得られなかったため、実験を終了し、通常ビルドと最適化版は維持する。
+
 ## 最適化版 ayu
 
 2027/1/1、[実行中に変わらない設定を固定した ayu-fixed](experiments/rigid-heads/options.md)で全Mathlibを受理し、採点対象503件の判定を維持した。**884,031,008,417命令**。同一コアで学習設定をそろえた対照版比2.25%減、経過時間は226.13秒から228.80秒。同じホストの別コアで測ったlean-meatの13.25倍、doppioの8.92倍の命令を使った。公式未提出。標準ビルドとは別にLinuxで下記の手順で作れる。PGOを含む[再現手順](experiments/rigid-heads/options.md#linuxでの再現)も参照。
