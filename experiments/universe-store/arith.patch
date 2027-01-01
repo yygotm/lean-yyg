@@ -1,0 +1,42 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -561,4 +561,10 @@
+         auto probe = [&] {
+-            return check_preferred_proofs(declaration) ||
+-                   (prioritize_retries && check_priority_retries(declaration));
++            auto before = native_nat_steps;
++            auto start = spine_search_cutoffs;
++            if (check_preferred_proofs(declaration)) return true;
++            // Only use work from this failed attempt. The deferred evaluator
++            // must recheck the entire declaration from an empty scratch arena.
++            bool compute = first_failure == AttemptFailure::Work &&
++                native_nat_steps - before > 1024 * (1 + spine_search_cutoffs - start);
++            return prioritize_retries && check_priority_retries(declaration, compute);
+         };
+@@ -640,3 +646,3 @@
+     // starts a new epoch, and the full original fallback remains available.
+-    bool check_priority_retries(const Decl& declaration) {
++    bool check_priority_retries(const Decl& declaration, bool compute) {
+         const bool depth = first_failure == AttemptFailure::Depth;
+@@ -669,2 +675,10 @@
+         if (!batch_beta || !retry_beta || !retry_recursive_proof_types) return false;
++        const bool early = compute && retry_scoped_whnf && scoped_retry_budget && !defer_scoped_whnf;
++        if (early) {
++            ++compute_probes;
++            if (check_with_scoped_whnf_retry(declaration)) {
++                ++compute_solved;
++                return true;
++            }
++        }
+         {
+@@ -691,3 +705,3 @@
+         if (proof_retry_budget && check_with_proof_budget(declaration)) return true;
+-        return retry_scoped_whnf && scoped_retry_budget && !defer_scoped_whnf &&
++        return !early && retry_scoped_whnf && scoped_retry_budget && !defer_scoped_whnf &&
+                check_with_scoped_whnf_retry(declaration);
+@@ -1166,3 +1180,5 @@
+     }
++    uint64_t compute_probes=0, compute_solved=0;
+     void finish() const {
++        std::cerr<<"compute probes="<<compute_probes<<" solved="<<compute_solved<<"\n";
+         std::cerr<<"joint exact="<<joint_exact<<" miss="<<joint_miss<<" saved="<<joint_saved<<" hits="<<joint_hits<<"\n";

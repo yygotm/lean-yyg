@@ -61,6 +61,24 @@ jointの診断版は早期一致のたびに両側の型を従来の方法で作
 
 PGOなしのjoint診断版の `--check-attempts` で、失敗試行が宣言本体の全試行に占めるworkとCPU時間を集計した。80代表1では68.30%・51.16%、40代表1では26.94%・29.11%、一般8件では5.71%・5.65%。80代表1で8Mを使い切る試行が2件、16Mが2件あり、最後にスコープ付きWHNFで19,507,257 workの試行が成功した。この偏りを一般の宣言の費用とは分けて扱う。
 
+### 自然数の計算が多いときの再試行
+
+`arith.patch` はjointに追加する独立の試作。最初の検査がwork上限に達し、その試行での自然数処理の回数が `1024 × (比較打ち切り回数 + 1)` を超えた場合、既存のスコープ付きWHNFによる再検査を逐次βによる再検査より先に試す。順序を変えた試行は末尾で重複して実行しない。失敗した試行の局所状態は引き継がない。閾値は探索用の仮説。宣言名や行番号による条件はない。
+
+最初に「自然数処理が1,024回超かつ比較打ち切りなし」を試したが6入力とも発動しなかった。80代表1で39,126回・打ち切り2回、40代表1の3試行で1,150〜1,495回・打ち切り659〜752回だったため、上記の比を試した。これらは条件を選んだ入力でもあり、未見の入力に対する効果は不明。
+
+| 入力 | arithのIr | 切り替え回数 |
+|---|---:|---:|
+| 先頭461,789行 | 1,833,145,164 | 0 |
+| 20代表1 | 4,473,064,797 | 0 |
+| 40代表1 | 22,535,815,244 | 0 |
+| 70代表3 | 22,728,207,934 | 0 |
+| 80代表1 | 6,203,526,419 | 1 |
+| 一般8件 | 25,938,034,954 | 0 |
+| 合計 | 83,711,794,512 | 1 |
+
+6入力合計でjoint比6.04%減、manifest比3.68%減、doppioの10.55倍。jointからの削減分の99.71%が80代表1に集中した。この入力だけで46.38%減だが、doppioの30.28倍。固定Mathlibの全体を受理し、切り替えは全体でも1回だけで成功した。全体Irはarithで未測定。単一コアでCPU 239.63秒、壁時計239.65秒、最大RSS 3,919,592 KiB。小規模493件の判定と独自51件、設定衝突20件、リテラル反例10件と対照21件、証明引数96判定、宇宙引数10判定の結果もjointと一致。標準構成には入れない。
+
 ### 再現方法
 
 Linuxでリポジトリ直下から、GMPと独自51件の入力を準備して実行する。基準のソースには `a72684b` を使用する。診断版は性能比較から除外した。
@@ -77,13 +95,14 @@ for name in layout dual shared group both trial cold app plan delta manifest; do
 done
 cp kernel.hpp manifest.hpp.save
 cp "$study/joint.hpp" .
-for variant in manifest solo joint direct; do
+for variant in manifest solo joint direct arith; do
     cp manifest.hpp.save kernel.hpp
     case $variant in
         solo) git apply --no-index "$study/solo.patch" ;;
-        joint|direct) git apply --no-index "$study/joint.patch" ;;
+        joint|direct|arith) git apply --no-index "$study/joint.patch" ;;
     esac
     if [ "$variant" = direct ]; then git apply --no-index "$study/direct.patch"; fi
+    if [ "$variant" = arith ]; then git apply --no-index "$study/arith.patch"; fi
     python3 build_pgo.py --arena --probes "$PROBES" "$REPORT" --output "$work/$variant"
     SCOPECHECK_BINARY="$work/$variant" sh run-arena.sh "$IN"
 done
@@ -112,6 +131,7 @@ systemd-run --user --scope -q -p MemoryMax=16106127360 -p MemorySwapMax=0 \
 | joint | `bd8d8db9902b7f6c7ab608750694e24679d3b8712558049be8fbbcb53f962422` |
 | direct | `01801c66abca43e924153bc75cd481742faffdb25930b5f919b1f68c5747866a` |
 | solo | `ccc812f4acaab6cd6bf15b94f4d0f0fb8ea2a2af23c3b9509221b1b02a682579` |
+| arith | `02db20d371733680baa01abbad647a81f934bee3d3ad93de744ee72b6a324e16` |
 
 ## 環境を保持する頭部簡約の試作
 
