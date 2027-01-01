@@ -1,0 +1,84 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -1167,2 +1167,7 @@
+     void finish() const {
++        for (unsigned i = 0; i < route_count; ++i) {
++            const auto& x = routes[i];
++            std::cerr << "route " << route_names[i] << ' ' << x.calls << ' ' << x.own
++                      << ' ' << x.roots << ' ' << x.tree << '\n';
++        }
+         std::cerr<<"manifest thm="<<theorem_skips<<" saturated="<<saturated_skips<<"\n";
+@@ -3334,3 +3339,41 @@
+     bool inside_timed_conversion = false;
++    enum Route : unsigned { Identity, PositiveHit, NegativeHit, ProofHead, Aligned,
++                            Structural, Reduced, Miss, Cutoff, Thrown, route_count };
++    static constexpr const char* route_names[route_count] = {
++        "id", "hit-yes", "hit-no", "proof", "aligned", "structural", "reduced",
++        "miss", "cutoff", "thrown"
++    };
++    struct RouteTotals { uint64_t calls = 0, own = 0, roots = 0, tree = 0; };
++    RouteTotals routes[route_count]{};
++    struct Visit {
++        Kernel& k;
++        Visit* parent;
++        unsigned start;
++        uint64_t cutoffs;
++        Route label = Structural;
++        unsigned children = 0;
++        bool returned = false;
++        ~Visit() {
++            unsigned cost = start - k.fuel;
++            if (cost < children || k.fuel > start) std::abort();
++            auto& r = k.routes[returned ? label : Thrown];
++            ++r.calls;
++            r.own += cost - children;
++            if (parent) parent->children += cost;
++            else { ++r.roots; r.tree += cost; }
++            k.visit = parent;
++        }
++    };
++    Visit* visit = nullptr;
+     bool compare(Id a, Id b, unsigned depth, bool proofs, bool delta) {
++        Visit v{*this, visit, fuel, spine_search_cutoffs};
++        visit = &v;
++        bool ok = observe_compare(a, b, depth, proofs, delta);
++        v.returned = true;
++        if (!ok && (spine_expired || v.cutoffs != spine_search_cutoffs)) v.label = Cutoff;
++        else if (!ok && v.label != NegativeHit) v.label = Miss;
++        else if (ok && a == b) v.label = Identity;
++        return ok;
++    }
++    bool observe_compare(Id a, Id b, unsigned depth, bool proofs, bool delta) {
+         SCOPE_TERM_ROLE(Inspect);
+@@ -3505,2 +3548,3 @@
+             if (!slot.result && profiling) ++profiling->failed_equality_hits;
++            visit->label = slot.result ? PositiveHit : NegativeHit;
+             return slot.result;
+@@ -3515,2 +3559,3 @@
+             note_eta_blocker(eta_slot.blocker);
++            visit->label = NegativeHit;
+             return false;
+@@ -3560,2 +3605,3 @@
+         if (delta && proofs && (early_proof_comparison || early_typed_proofs) && compare_proof_heads(a, b, depth + 1)) {
++            visit->label = ProofHead;
+             if (profiling) ++profiling->early_proofs;
+@@ -3565,2 +3611,3 @@
+         if (delta && spine_first && compare_spines(a, b, depth + 1, proofs)) {
++            visit->label = Aligned;
+             ++congruent_before_unfold;
+@@ -3574,2 +3621,3 @@
+         if (delta && staged_delta) {
++            visit->label = Reduced;
+             Id left = whnf(a, depth + 1, false);
+@@ -3587,2 +3635,3 @@
+         } else if (delta && (lazy_delta || extended_lazy_delta || ranked_lazy_delta)) {
++            visit->label = Reduced;
+             Id left = a, right = b;
+@@ -3601,2 +3650,3 @@
+         if (spine_expired) return false;
++        Id input_a = a, input_b = b;
+         a = whnf(a, depth + 1, delta);
+@@ -3604,2 +3654,3 @@
+         b = whnf(b, depth + 1, delta);
++        if (input_a != a || input_b != b) visit->label = Reduced;
+         if (spine_expired) return false;
