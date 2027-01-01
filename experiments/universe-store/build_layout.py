@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 
-PREFIXES = ("group", "both", "trial", "cold", "app", "plan", "delta")
+PREFIXES = ("group", "both", "trial", "cold", "app", "plan", "delta", "manifest")
 
 
 def main():
@@ -22,7 +22,8 @@ def main():
                              "cold also fuses first-use universe and binder substitutions, "
                              "app also specializes application node construction, "
                              "plan compiles repeated simultaneous substitutions on app, "
-                             "delta incrementally evaluates plan instructions")
+                             "delta incrementally evaluates plan instructions, "
+                             "manifest skips known proofs after checking application prefixes")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if sys.platform != "linux":

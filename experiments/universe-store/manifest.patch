@@ -1,0 +1,79 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -1166,4 +1166,5 @@
+     }
+     void finish() const {
++        std::cerr<<"manifest thm="<<theorem_skips<<" saturated="<<saturated_skips<<"\n";
+         std::cerr<<"compiled="<<compiled<<" runs="<<plan_runs<<" work="<<plan_work<<" skipped="<<skipped<<" ops="<<plan_ops<<"\n";
+         std::cerr<<"groups="<<prefix_groups<<" trial calls="<<root_calls<<" stable="<<stable_calls<<" hits="<<root_hits<<" work="<<root_saved<<" promotions="<<promotions<<" terms="<<((1u<<28)-terms.bottom)<<" levels="<<((1u<<24)-levels.bottom)<<" args="<<persistent_args<<"\n";
+@@ -3633,5 +3634,6 @@
+             case Op::App: {
+                 if (compare_application_prefix(x.a, y.a, depth + 1, proofs, delta) &&
+-                    compare(x.b, y.b, depth + 1, proofs, delta)) return true;
++                    ((x.b != y.b && proofs && known_proof_argument(x.b)) ||
++                     compare(x.b, y.b, depth + 1, proofs, delta))) return true;
+                 break;
+             }
+@@ -3734,4 +3736,43 @@
+     }
+     bool probing_proof_types = false;
++    bool checking_types = false;
++    uint64_t theorem_skips = 0, saturated_skips = 0;
++
++    // Only for a pair of checked applications with convertible prefixes.
++    // This is not a predicate for equality of arbitrary proof terms.
++    bool known_proof_argument(Id arg) {
++        if (!checking_types || spine_expired || in_deferred_body || !checked_conversion_inference)
++            return false;
++        auto node = terms[arg];
++        auto head = node.op == Op::App ? terms[node.c] : node;
++        if (head.op != Op::Const) return false;
++        auto decl = env.find(head.a);
++        if (!decl || decl->params.size() != head.c) return false;
++        // The sort check at theorem admission also covers partial applications.
++        if (decl->kind == DeclKind::Thm) {
++            ++theorem_skips;
++            return true;
++        }
++        // Match a syntactically saturated telescope to the application,
++        // without substituting arguments or unfolding any definitions.
++        auto saturated = [&](Expr& type, Expr app) {
++            for (unsigned n = 0; n < 32 && app.op == Op::App && type.op == Op::Pi; ++n) {
++                app = terms[app.a];
++                type = terms[type.b];
++            }
++            return app.op == Op::Const && type.op != Op::Pi;
++        };
++        auto result = terms[decl->type];
++        if (!saturated(result, node)) return false;
++        auto family = result.op == Op::App ? terms[result.c] : result;
++        if (family.op != Op::Const) return false;
++        auto pred = env.find(family.a);
++        if (!pred || pred->kind == DeclKind::Def || pred->params.size() != family.c) return false;
++        auto sort = terms[pred->type];
++        if (!saturated(sort, result)) return false;
++        if (sort.op != Op::Sort || sort.a != 0) return false;
++        ++saturated_skips;
++        return true;
++    }
+     bool compare_proof_heads(Id a, Id b, unsigned depth) {
+         if (probing_proof_types) return false;
+@@ -3851,5 +3892,6 @@
+                 }
+                 if (!compare(it->left, it->right, depth + 1, proofs, true)) return false;
+-            } else if (!compare(it->first, it->second, depth + 1, proofs, true)) {
++            } else if (!(proofs && known_proof_argument(it->first)) &&
++                       !compare(it->first, it->second, depth + 1, proofs, true)) {
+                 return false;
+             }
+@@ -4163,4 +4205,10 @@
+                 ++spine_search_cutoffs;
+             }
++            struct RestoreCheckScope {
++                bool& flag;
++                bool saved;
++                ~RestoreCheckScope() { flag = saved; }
++            } restore{checking_types, checking_types};
++            checking_types = true;
+             if (compare(first, second, depth + 1, true, true)) return;
+         } catch (const Decline&) {
