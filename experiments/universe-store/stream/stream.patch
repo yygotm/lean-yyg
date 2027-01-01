@@ -1,0 +1,35 @@
+--- a/inductive.hpp
++++ b/inductive.hpp
+@@ -1276,2 +1276,30 @@
+-    case Op::App:
+-        return rebuild(id, open_batch_term(e.a, values, cutoff, depth + 1), open_batch_term(e.b, values, cutoff, depth + 1));
++    case Op::App: {
++        // Match GCC's right-before-left evaluation on this build. Keep the
++        // original IDs so unchanged children still return the original parent.
++        struct Frame { Id term, arg; };
++        Frame stack[8];
++        unsigned used = 0;
++        for (;;) {
++            Id arg = open_batch_term(e.b, values, cutoff, depth + 1);
++            stack[used++] = {id, arg};
++            id = e.a;
++            ++depth;
++            if (used == 8 || !batch_open_until_cache ||
++                (iterative_substitution && depth >= max_depth / 2)) break;
++            e = terms[id];
++            if (e.op != Op::App || e.loose <= cutoff) break;
++            // Only consume parents before the first memoized node. Transfer
++            // control to the normal walker at that boundary, including if a
++            // right subtree consumed the last remaining uncached visit.
++            --batch_open_until_cache;
++            step(depth, Work::BatchSubstitute);
++        }
++        Id out = open_batch_term(id, values, cutoff, depth);
++        do {
++            auto f = stack[--used];
++            auto src = terms[f.term];
++            out = src.a == out && src.b == f.arg ? f.term :
++                make_node<true>(Op::App, out, f.arg, 0);
++        } while (used);
++        return out;
++    }

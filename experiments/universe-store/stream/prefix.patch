@@ -1,0 +1,59 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -1944,1 +1944,39 @@
++    // First-use interpreter for a full substitution of closed arguments.
++    // While fewer than 64 internal nodes have been opened there are at most
++    // 1 + 3 * 64 visits including leaves. No step may start here again after
++    // crossing the memoization threshold, including on the return path.
++    Id prefix_open(Id id, std::span<const Id> args, Id cutoff, unsigned depth) {
++        auto e = terms[id];
++        if (e.loose <= cutoff) { ++pruned; return id; }
++        if (!batch_open_until_cache)
++            return open_batch_term(id, args, cutoff, depth);
++        --fuel;
++        if (e.op == Op::Bound)
++            return args[args.size() - 1 - (e.a - cutoff)];
++        --batch_open_until_cache;
++        // Every rebuilt parent loses at least its highest loose index.
++        // Traverse children right to left, as in the GCC baseline.
++        switch (e.op) {
++        case Op::App: {
++            Id b = prefix_open(e.b, args, cutoff, depth+1);
++            Id a = prefix_open(e.a, args, cutoff, depth+1);
++            return make_node<true>(Op::App, a, b, 0);
++        }
++        case Op::Lam: case Op::Pi: {
++            Id b = prefix_open(e.b, args, cutoff+1, depth+1);
++            Id a = prefix_open(e.a, args, cutoff, depth+1);
++            return make(e.op, a, b, 0);
++        }
++        case Op::Let: {
++            Id c = prefix_open(e.c, args, cutoff+1, depth+1);
++            Id b = prefix_open(e.b, args, cutoff, depth+1);
++            Id a = prefix_open(e.a, args, cutoff, depth+1);
++            return make(Op::Let, a, b, c);
++        }
++        case Op::Proj:
++            return make(Op::Proj, e.a, e.b, prefix_open(e.c, args, cutoff, depth+1));
++        default:
++            throw Decline("unexpected loose expression in prefix");
++        }
++    }
+     Id planned_open(Id root,std::span<const Id> values,unsigned depth) {
+@@ -1946,2 +1985,16 @@
+             begin_batch_open();
++#if defined(SCOPECHECK_ARENA) || defined(SCOPECHECK_TEST_PREFIX)
++            if (in_declaration && prune_substitution && memoize_batch_open &&
++                !iterative_substitution && !in_deferred_body && !spine_expired &&
++                !profiling && !measure_steps && batch_open_until_cache &&
++                batch_open_until_cache <= 64 && depth < max_depth - 64 &&
++                fuel > spine_fuel_floor && fuel - spine_fuel_floor > 193 &&
++                terms[root].loose && terms[root].loose <= values.size() &&
++                terms[root].loose <= 32) {
++                auto live = values.last(terms[root].loose);
++                for (Id arg : live)
++                    if (terms[arg].loose) return open_batch_term(root, values, 0, depth);
++                return prefix_open(root, live, 0, depth);
++            }
++#endif
+             return open_batch_term(root,values,0,depth);

@@ -1,0 +1,49 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -1944,1 +1944,38 @@
++    // For a complete substitution any live index is in range. Inspect
++    // arguments on demand. Charge every step even when a lift is needed.
++    Id prefix_open(Id id, std::span<const Id> args, Id cutoff, unsigned depth) {
++        auto e = terms[id];
++        if (skips(e, cutoff)) return id;
++        if (e.op == Op::Bound) {
++            step(depth, Work::BatchSubstitute);
++            Id arg = args[args.size()-1-(e.a-cutoff)];
++            return !cutoff || skips(terms[arg],0)
++                ? arg : lift(arg,0,cutoff,depth+1);
++        }
++        if (!batch_open_until_cache)
++            return cached_batch_open(id, cutoff, false, [&] {
++                return open_batch_uncached(id, args, cutoff, depth);
++            });
++        --batch_open_until_cache;
++        step(depth, Work::BatchSubstitute);
++        if (e.op == Op::App) {
++            Id b = prefix_open(e.b,args,cutoff,depth+1);
++            Id a = prefix_open(e.a,args,cutoff,depth+1);
++            return a == e.a && b == e.b ? id : make_node<true>(Op::App,a,b,0);
++        }
++        if (e.op == Op::Lam || e.op == Op::Pi) {
++            Id b = prefix_open(e.b,args,cutoff+1,depth+1);
++            Id a = prefix_open(e.a,args,cutoff,depth+1);
++            return rebuild(id,a,b);
++        }
++        if (e.op == Op::Let) {
++            Id c = prefix_open(e.c,args,cutoff+1,depth+1);
++            Id b = prefix_open(e.b,args,cutoff,depth+1);
++            Id a = prefix_open(e.a,args,cutoff,depth+1);
++            return rebuild(id,a,b,c);
++        }
++        if (e.op == Op::Proj)
++            return rebuild(id,e.a,e.b,prefix_open(e.c,args,cutoff,depth+1));
++        throw Decline("unexpected loose expression in prefix");
++    }
+     Id planned_open(Id root,std::span<const Id> values,unsigned depth) {
+@@ -1946,2 +1985,7 @@
+             begin_batch_open();
++#if defined(SCOPECHECK_ARENA) || defined(SCOPECHECK_TEST_PREFIX)
++            if (prune_substitution && memoize_batch_open && batch_open_until_cache &&
++                !iterative_substitution && terms[root].loose <= values.size())
++                return prefix_open(root, values, 0, depth);
++#endif
+             return open_batch_term(root,values,0,depth);

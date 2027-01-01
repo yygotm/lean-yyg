@@ -1,0 +1,21 @@
+--- a/kernel.hpp
++++ b/kernel.hpp
+@@ -1,1 +1,2 @@
+ #pragma once
++#include <valgrind/callgrind.h>
+@@ -1944,4 +1945,15 @@
+     Id planned_open(Id root,std::span<const Id> values,unsigned depth) {
+         auto walk=[&] {
++            struct Region {
++                Region() { CALLGRIND_TOGGLE_COLLECT; }
++                ~Region() { CALLGRIND_TOGGLE_COLLECT; }
++            };
++            struct Counts {
++                uint64_t walks = 0;
++                ~Counts() { std::cerr<<"walks="<<walks<<"\n"; }
++            };
++            static Counts count;
++            ++count.walks;
++            Region scope;
+             begin_batch_open();
+             return open_batch_term(root,values,0,depth);
