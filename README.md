@@ -14,7 +14,7 @@ Lean 4 の NDJSON エクスポートを検査する、独立した C++20 チェ�
 
 [深さ1,024の比較基準](experiments/depth-comparison/matrix.tsv)から[射影比較を追加したearly](experiments/conversion-paths/README.md)で2件、framesでさらに `perf/args-before-unfold-tree`、`perf/beta-ladder`、`perf/church-numerals` の3件が保留から受理に変わった。Mathlib全820,355宣言とNavier全126,468宣言を同一バイナリで受理。小規模493件に含まれない正例10件のうち8件を受理し、ConLecheとReachabilityは作業量上限で保留。判定自由の12件は集計に含めない。
 
-全MathlibをLinuxで `perf stat -e instructions:u` により測定。framesの945,550,047,704命令からselectorの64節版で918,082,394,797命令、0節版で **912,458,990,797命令** に減った。frames比3.50%減、64節版比0.61%減。公式公表値との比は1位leanerの27.28倍、10位lean-jlの5.11倍。公式とローカルは環境が異なる。
+全MathlibをLinuxで `perf stat -e instructions:u` により測定。framesの945,550,047,704命令からselectorの64節版で918,082,394,797命令、0節版で **912,458,990,797命令** に減った。frames比3.50%減、64節版比0.61%減。[同一ホスト・同一コアでの全体比較](experiments/rigid-heads/hardware.md)では3位lean-meatの13.67倍、6位doppioの9.21倍。公式公表値との比は1位leanerの27.28倍、10位lean-jlの5.11倍。公式とローカルは環境が異なる。
 
 ### リテラル検査を追加した版の記録
 
@@ -64,6 +64,8 @@ python3 verify_literal_conflicts.py ./scopecheck-arena "$LEANCHECKER" "$CORPUS/b
 公式の並びは誤受理数、誤拒否数、Mathlibの命令数による仮想時間、保留数の順。右端はselectorの0節版で実測した912,458,990,797ユーザー空間命令を公式の命令数で割った目安。ホストや計測条件が異なり、時間比や予想順位には使えない。数値上で10位に並ぶには80.41%、首位には96.33%の削減が必要。ScopecheckはArena未提出。
 
 ### 同一の計測方式で比べる
+
+[ハードウェア命令数とCPU時間の比較](experiments/rigid-heads/hardware.md)を追加した。以下のCallgrindによる比較は個別の処理の分析用。
 
 | 固定Mathlib全体 | Callgrind 3.26.0 Ir | doppio比 |
 |---|---:|---:|
