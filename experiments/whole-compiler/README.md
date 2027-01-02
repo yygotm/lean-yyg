@@ -4,6 +4,8 @@
 
 [実測表](results.tsv) · [ビルドと測定の再現](REPRODUCE.md) · [固定した外部バイナリと使用条件](../parallel-vm/REPRODUCE.md) · [順位決定コード](https://github.com/leanprover/lean-kernel-arena/blob/af4cbec9706232708f9f113970d0c1cf4160cef3/lka.py#L2790-L2802)
 
+[全体の実行位置と宣言別CPU時間](cost.md)も別に測った。代入関係の関数に全標本の58.38%が集中した。宣言本体のCPU時間では定理が91.08%を占めた。
+
 ## 検査全体のコンパイル
 
 17:16に判定期限を17:50とした。誤判定、既存の判定の後退、全Mathlibの受理失敗を許さない。命令数が ayu-fixed 比20%以上減らなければ打ち切る。首位を狙う一次基準は同環境のleanerの2倍以内。17:27に全量の命令数で両方の基準を外した。
