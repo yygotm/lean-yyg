@@ -1,0 +1,17 @@
+app requests, hits, durable, durable hits, new, hit rate 78189132 32837303 3440753 2299519 43052310 41.997%
+compare 6028756 2171414 3857342 56719 1.470%
+whnf 10171887 2583377 7588510 5954 0.078%
+wide_cg ('batch', 'single', 'universe_subst', 'lift_close', 'plan') 17234808232 50.57%
+wide_cg ('app_key', 'app_write', 'nodes', 'index') 1389006700 4.08%
+wide_cg ('reduction', 'equality') 7274749419 21.34%
+wide_cg ('inference',) 3484549421 10.22%
+wide_cg without substitution 16847409434
+split_cg ('batch', 'single', 'universe_subst', 'lift_close', 'plan') 16760501428 36.09%
+split_cg ('app_key', 'app_write', 'nodes', 'index') 10394583145 22.38%
+split_cg ('reduction', 'equality') 6372393351 13.72%
+split_cg ('inference',) 3800851034 8.19%
+split_cg without substitution 29675398671
+short cut 684085432 48.575%
+middle cut 23738847649 69.749%
+load share, remainder, budget if load unchanged, cut 6.879% 31693671487 7954823838 74.901%
+historical full 747898515541 164088694277 583809821264 78.060% 4.558
