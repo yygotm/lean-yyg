@@ -1,0 +1,7 @@
+# Maximum versions per definition and total cloned IR lines
+limit 6 85000
+specialize i1 * true false
+specialize i32 cutoff 0
+specialize i32 op 0 1 2 3 4 5 6 7 8 9 10 11 12
+specialize i32 depth 0 1
+specialize i64 work 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16

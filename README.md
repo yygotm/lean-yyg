@@ -7,6 +7,8 @@ Lean 4 の NDJSON エクスポートを検査する、独立した C++20 チェ�
 
 ## 首位・TOP10までの差
 
+2027/1/2、[検査全体を対象とした独自コンパイラ](experiments/whole-compiler/README.md)で全Mathlibを受理した。8,445.70億命令でayu-fixed比4.46%減、同じLLVMで独自変換だけを比較すると0.67%減。経過時間は固定版の163.25秒から173.63秒に延びた。同条件の固定1位leanerの20.18倍、3位lean-meatの12.66倍、6位doppioの8.52倍、10位lean-jlの4.75倍の命令を使った。採点対象503件で正判定424・保留79・誤判定0を維持。命令数の目標を外したため通常版に採用していない。[測定値](experiments/whole-compiler/results.tsv)・[再現手順](experiments/whole-compiler/REPRODUCE.md)
+
 2027/1/2、[異なる束縛環境での型推論の共有とAVX2による読み取り](experiments/derivation/README.md)を別々に実測した。24定理の依存閉包で、共有版は共有なしの試作より1.03%少ない命令で完走したが、ayu-fixedより29.91%増えた。読み取りの試作は同じAVX2・PGOの比較元に対して読み取りだけで5.36%減、型検査込みでは0.35%減。どちらも通常版には採用せず、全Mathlibの測定には進んでいない。
 
 2027/1/2、[leanerとayuの設計差を分析](experiments/leaner-analysis/README.md)した。ayuの独立試作と比較を終えた後にleanerの公開ソースを調査した。外部コードの移植は行っていない。全Mathlibでleanerは1スレッドでも399.08億命令、8スレッドで418.61億命令。8スレッドのまま全式保持を外すと2,608.08億命令になった。
