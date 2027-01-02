@@ -5,7 +5,9 @@ Lean 4 の NDJSON エクスポートを検査する、独立した C++20 チェ�
 
 **ayu** の通常ビルドは `make -j1`、実行は `./ayu export.ndjson`。Arena向けは `make -j1 ayu-arena` で作成し、`AYU_BINARY=./ayu-arena sh run-arena.sh export.ndjson` で起動する。旧ビルドターゲットと `SCOPECHECK_BINARY` も互換用に残し、両方の変数が設定された場合は `AYU_BINARY` を優先する。改名前の計測値、実行ファイルのハッシュとログの保存先は当時の記録。
 
-## 首位・TOP10までの差
+## TOP10までの差
+
+2027/1/2、目標をTOP10入りに変更した。[定数の比較と簡約を組み合わせた4案](experiments/rendezvous/README.md)のうち、両辺の簡約を途中で照合する **stream** を開発用の比較基準に採用。全Mathlibで8,445.70億から **7,944.24億命令（5.94%減）**。同じLinux環境で[公式10位のOrleans](https://arena.lean-lang.org/run/orleans/mathlib/)を測った値は1,642.34億命令。差は5.14倍から **4.84倍** に縮まった。採点対象505件で正判定425・保留80・誤判定0を維持。通常版は変更せず、公式未提出。[測定値](experiments/rendezvous/results.tsv)・[ビルドと追試](experiments/rendezvous/REPRODUCE.md)
 
 2027/1/2、[検査全体を対象とした独自コンパイラ](experiments/whole-compiler/README.md)で全Mathlibを受理した。8,445.70億命令でayu-fixed比4.46%減、同じLLVMで独自変換だけを比較すると0.67%減。経過時間は固定版の163.25秒から173.63秒に延びた。同条件の固定1位leanerの20.18倍、3位lean-meatの12.66倍、6位doppioの8.52倍、10位lean-jlの4.75倍の命令を使った。採点対象503件で正判定424・保留79・誤判定0を維持。命令数の目標を外したため通常版に採用していない。[測定値](experiments/whole-compiler/results.tsv)・[再現手順](experiments/whole-compiler/REPRODUCE.md)
 
