@@ -7,6 +7,8 @@ Lean 4 の NDJSON エクスポートを検査する、独立した C++20 チェ�
 
 ## TOP10までの差
 
+2027/1/2、[局所変数の追跡を必要時に行い、関数適用の共有表を分けた wide](experiments/frontiers/README.md)を開発用の比較基準に採用した。全Mathlibの再測定で stream の7,944.25億から **7,478.99億命令（5.86%減）** に改善。固定10位Orleansも同じ環境で測り直し、差は4.84倍から **4.56倍** に縮まった。505件の正判定425・保留80・誤判定0を維持。通常版は変更せず公式未提出。[ビルドと追試](experiments/frontiers/REPRODUCE.md)・[測定値](experiments/frontiers/results.tsv)
+
 2027/1/2、目標をTOP10入りに変更した。[定数の比較と簡約を組み合わせた4案](experiments/rendezvous/README.md)のうち、両辺の簡約を途中で照合する **stream** を開発用の比較基準に採用。全Mathlibで8,445.70億から **7,944.24億命令（5.94%減）**。同じLinux環境で[公式10位のOrleans](https://arena.lean-lang.org/run/orleans/mathlib/)を測った値は1,642.34億命令。差は5.14倍から **4.84倍** に縮まった。採点対象505件で正判定425・保留80・誤判定0を維持。通常版は変更せず、公式未提出。[測定値](experiments/rendezvous/results.tsv)・[ビルドと追試](experiments/rendezvous/REPRODUCE.md)
 
 2027/1/2、[検査全体を対象とした独自コンパイラ](experiments/whole-compiler/README.md)で全Mathlibを受理した。8,445.70億命令でayu-fixed比4.46%減、同じLLVMで独自変換だけを比較すると0.67%減。経過時間は固定版の163.25秒から173.63秒に延びた。同条件の固定1位leanerの20.18倍、3位lean-meatの12.66倍、6位doppioの8.52倍、10位lean-jlの4.75倍の命令を使った。採点対象503件で正判定424・保留79・誤判定0を維持。命令数の目標を外したため通常版に採用していない。[測定値](experiments/whole-compiler/results.tsv)・[再現手順](experiments/whole-compiler/REPRODUCE.md)
