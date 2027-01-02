@@ -56,6 +56,23 @@ LLVM対照版だけで固定版から3.82%減。独自変換の差は先頭461,7
 
 [独立51件の照合](verify.py)では公式Leanの記録と各入力SHAを照合し、3構成を起動。正例26件受理、反例7件拒否、反例18件保留で完全一致。この集合はPGOにも使った。[コンパイラ試験](test_compiler.py)では不正な設定7件を拒否し、動的引数、間接呼び出し、別の関数への伝播、上限を含む4モジュールを機械語にして実行した。有限個の差分試験であり、健全性の証明ではない。
 
+### 2027/1/2 18:02 JST の追加反例
+
+[af4cbec9からb4b483e5までの差分](https://github.com/leanprover/lean-kernel-arena/compare/af4cbec9706232708f9f113970d0c1cf4160cef3...b4b483e5)では tests 以下で反例2件とその設定だけが追加された。既存503件は上の固定版の記録を使い、全Mathlibは再実行していない。追加分を合わせた505件では **正判定425（受理258、拒否167）、保留80（正例10、反例70）、誤判定0**。公式提出による採点ではない。
+
+| 反例 | Lean 4.38.0-rc1 | ayu-fixed | LLVM対照版 | 全体変換版 | 引数検査命令版 |
+|---|---:|---:|---:|---:|---:|
+| [forged-list-utf8encode-false](https://github.com/leanprover/lean-kernel-arena/blob/b4b483e5/tests/bad-prelude/forged-list-utf8encode-false.yaml) | 1 | 2 | 2 | 2 | 2 |
+| [let-slot-retry](https://github.com/leanprover/lean-kernel-arena/blob/b4b483e5/tests/bugs/let-slot-retry.yaml) | 1 | 1 | 1 | 1 | 1 |
+
+1は拒否、2は保留。各反例の問題の宣言を含めない接頭辞（521行と32行）は全5本が受理した。文字列の反例では522行目で [文字列検査の前提](../../literals.hpp) がそろわず保留した。入力に ByteArray.IsValidUTF8 の宣言がない。let の反例では公式Leanが宣言 G の適用の型不一致を、ayuが33行目で宇宙の違いを検出した。引数検査命令版はこの追加分の確認に限り、505件集計の対象外。
+
+[差分検査スクリプト](delta505.py)にはNDJSONのSHA-256を記録した。2入力は学習やチェッカー内部の分岐には使わない。再現手順の作業ディレクトリで両ファイルを同一のディレクトリに置いて実行する。
+
+```bash
+python3 "$study/delta505.py" "$DELTA" "$LEAN_CHECKER" src/run-arena.sh base/ayu control/ayu fullpass/ayu packet/ayu
+```
+
 ## 別案の実行時コンパイラ
 
 17:27に判定期限を17:45とし、短い2入力の両方で10%以上減らなければ全量に進まないと決めた。17:30に両方で未達。独自の関数間変換を適用していないLLVM対照版を比較元とした。
