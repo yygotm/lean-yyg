@@ -62,6 +62,8 @@ def example(aliases, change, shape, under_lambda):
     else:
         family=pi(pi(sort))
         declare("Family",family,params=[u])
+    if shape in ("parts","localparts"):
+        declare("Map",pi(ty))
     head="Family"
     for i in range(aliases):
         a,b=outer,inner
@@ -69,17 +71,34 @@ def example(aliases, change, shape, under_lambda):
             a,b=b,a
         if i==0 and shape=="discard":
             b=a
+        if i==1 and shape=="parts":
+            b=apply(const("Map"),a)
         rhs=apply(const(head,[2]),a,b)
         head="Layer"+str(i)
         declare(head,family,lam(lam(rhs)),[u])
     actual_x=inner if under_lambda else x
     actual=apply(const(head,[0]),actual_x,y)
+    if shape in ("local","localparts"):
+        # A function argument supplies the inner lambda. Its parameters
+        # must keep their order under the outer binder.
+        g=term("bvar",2)
+        def abstract(op,body):
+            return term(op,dict(name=name("f"),type=family,body=body,binderInfo="default"))
+        first=apply(const("Map"),inner) if shape=="localparts" else inner
+        declare("Relay",abstract("forallE",family),
+                abstract("lam",lam(lam(apply(g,first,outer)))))
+        target=lam(lam(apply(const("Family",[0]),outer,inner)))
+        actual=apply(const("Relay"),target,actual_x,y)
     declare("Source",pi(actual) if under_lambda else actual)
     a,b=actual_x,y
-    if shape=="reverse":
+    if shape in ("reverse","local","localparts"):
         a,b=b,a
+    if shape=="localparts":
+        a=apply(const("Map"),a)
     if shape=="discard":
         b=a
+    if shape=="parts":
+        b=apply(const("Map"),a)
     if change=="left":
         a=x if a==y else y
     if change=="right":
@@ -91,17 +110,21 @@ def example(aliases, change, shape, under_lambda):
         declare("Target",expected,const("Source"))
     return "".join(json.dumps(r,separators=(",",":"))+"\n" for r in records)
 
-lean,wrapper,*programs=[Path(p).resolve(strict=True) for p in sys.argv[1:]]
+forward=sys.argv[1:2]==["--forward"]
+lean,wrapper,*programs=[Path(p).resolve(strict=True) for p in sys.argv[1+int(forward):]]
 flags=wrapper.read_text().split('exec "$checker" ',1)[1].replace("\\\n"," ").split('"$input"',1)[0].split()
 if not programs or not flags or not all(x.startswith("--") for x in flags):
     raise ValueError("arguments")
 counts=[[0,0,0,0] for p in programs]
+joins=[[0,0,0] for p in programs]
 with tempfile.TemporaryDirectory() as tmp:
     path=Path(tmp)/"case.ndjson"
     for spec in itertools.chain(
             itertools.product([1,3,7],["none","left","right","universe"],
                               ["pass","reverse","discard"],[False,True]),
-            itertools.product([1,3,7],["none","universe"],["sort"],[False,True])):
+            itertools.product([1,3,7],["none","universe"],["sort"],[False,True]),
+            itertools.product([2],["none","left","right","universe"],
+                              ["local","parts","localparts"] if forward else [],[False,True])):
         path.write_text(example(*spec))
         expected=int(spec[1]!="none")
         ref=subprocess.run([lean,"--from-export",path],capture_output=True,timeout=30)
@@ -109,7 +132,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if ref.returncode!=expected or (b"Lean default kernel rejects" if expected else b"Lean default kernel accepts") not in msg:
             raise ValueError((spec,msg[:400]))
         baseline=None
-        for p,c in zip(programs,counts):
+        for p,c,j in zip(programs,counts,joins):
             result=subprocess.run([p,*flags,path],capture_output=True,timeout=30)
             if result.returncode not in (expected,2):
                 raise ValueError((spec,p,result.returncode,result.stderr[:400]))
@@ -121,7 +144,16 @@ with tempfile.TemporaryDirectory() as tmp:
             hit=re.search(rb"meet trials=\d+ steps=\d+ exact=(\d+) aligned=(\d+)",result.stderr)
             if hit and any(int(x) for x in hit.groups()):
                 c[3]+=1
+            stats=re.search(rb"forward hits=(\d+) links=\d+ parts=(\d+) local=(\d+)",result.stderr)
+            if forward and stats:
+                for i,n in enumerate(stats.groups()):
+                    j[i]+=int(int(n)>0)
     for p,c in zip(programs,counts):
         print(p.parent.name,c)
     if any(c[:3]!=counts[0][:3] for c in counts):
         raise ValueError("decision counts differ")
+    if forward:
+        for p,j in zip(programs,joins):
+            print(p.parent.name,"forward/parts/local",j)
+        if not all(any(values) for values in zip(*joins)):
+            raise ValueError("missing coverage")
